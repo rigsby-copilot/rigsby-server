@@ -38,6 +38,10 @@ PHONE_COMMANDS = {
     "/input/text": "type text",
     "/app/list": "list its apps",
     "/app/launch": "open an app",
+    "/memory/state": "check its copy of the memory",
+    "/memory/bundle": "send its memory history",
+    "/memory/apply": "update its copy of the memory",
+    "/memory/read": "read the memory",
 }
 
 ACTIONS = {

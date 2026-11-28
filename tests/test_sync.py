@@ -127,3 +127,82 @@ def test_the_agent_reads_and_writes_memory_through_the_laptop_that_started_the_r
     assert wait_for(lambda: b.repo.notes() == a.repo.notes())   # shared with the other laptop
     assert not (config.config_dir() / "memory.md").exists()
     server.stop()
+
+
+# --- the phone's replica ---------------------------------------------------------------------------
+
+class PhoneReplica:
+    """What Rigsby Operator's MemoryReplica does, over a git repo: fast-forward only, never merges."""
+
+    def __init__(self, path):
+        self.repo = MemoryRepo(path, name="phone").ensure()
+
+    def handle(self, path, body):
+        if path == "/memory/state":
+            return "json", {"head": self.repo.head(), "commits": self.repo.commits(), "conflict": False}
+        if path == "/memory/bundle":
+            data = self.repo.bundle(body.get("exclude") or [])
+            return "json", {"bundle": crypto.b64(data) if data else None}
+        if path == "/memory/apply":
+            repo = self.repo
+            with repo.lock:
+                import tempfile
+                from pathlib import Path
+                with tempfile.TemporaryDirectory() as tmp:
+                    f = Path(tmp) / "b.bundle"
+                    f.write_bytes(crypto.unb64(body["bundle"]))
+                    repo._git("fetch", "-q", str(f), "+main:refs/rigsby/peer")
+                peer, head = repo._out("rev-parse", "refs/rigsby/peer"), repo.head()
+                if head is None or repo._is_ancestor(head, peer):
+                    repo._git("reset", "-q", "--hard", peer)
+                    return "json", {"status": "fast_forward"}
+                return "json", {"status": "up_to_date" if repo._is_ancestor(peer, head) else "deferred"}
+        if path == "/memory/read":
+            return "json", {"text": self.repo.read()}
+        from tests.test_server import FakeOperator
+        return FakeOperator.default(path, body)
+
+
+def phone(server, tmp_path):
+    from tests.test_server import PHONE_KEY, FakeOperator
+
+    devices.add("phone", PHONE_KEY, "phone")
+    replica = PhoneReplica(tmp_path / "phone")
+    operator = FakeOperator(f"ws://127.0.0.1:{server.port}", handler=replica.handle)
+    assert wait_for(lambda: server.phone.connected)
+    return replica, operator
+
+
+def test_the_phone_keeps_a_replica_that_a_new_laptop_can_recover_from(tmp_path):
+    server = RigsbyServer("127.0.0.1", 0).start()
+    a = Laptop(server, KEY_A, tmp_path / "a", "a")
+    a.repo.add_note("Slack: use Acme")
+    a.repo.add_note("Home is Indiranagar")
+    replica, operator = phone(server, tmp_path)
+    assert wait_for(lambda: replica.repo.head() == a.repo.head())   # synced when the phone connected
+    a.link.close()
+    assert wait_for(lambda: KEY_A not in [k for k in server.laptops.connected()] and
+                    crypto.key_id(KEY_A) not in server.laptops.connected())
+    b = Laptop(server, KEY_B, tmp_path / "b", "b")                  # every other laptop offline
+    b.sync()
+    assert b.repo.notes() == ["Slack: use Acme", "Home is Indiranagar"] and b.repo.head() == replica.repo.head()
+    operator.close()
+    server.stop()
+
+
+def test_history_that_diverged_from_the_phone_is_merged_on_a_laptop(tmp_path):
+    server = RigsbyServer("127.0.0.1", 0).start()
+    a = Laptop(server, KEY_A, tmp_path / "a", "a")
+    a.repo.add_note("base")
+    replica, operator = phone(server, tmp_path)
+    assert wait_for(lambda: replica.repo.head() == a.repo.head())
+    a.link.close()
+    assert wait_for(lambda: crypto.key_id(KEY_A) not in server.laptops.connected())
+    replica.repo.add_note("from the phone's side")           # as if a laptop had pushed it there earlier
+    b = Laptop(server, KEY_B, tmp_path / "b", "b")
+    b.repo.add_note("unrelated start on b")                   # b's history shares nothing with the phone
+    b.sync()
+    assert "from the phone's side" in b.repo.notes() and "unrelated start on b" in b.repo.notes()
+    assert replica.repo.head() == b.repo.head()                # the phone fast-forwarded to b's merge
+    operator.close()
+    server.stop()

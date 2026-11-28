@@ -13,6 +13,11 @@ device to the same history, one transfer at a time:
 Bundles pass through this process's memory only. Only one device merges at a time, so devices never
 race to create different merge commits; the next round fast-forwards the others to the merge.
 
+The phone (Rigsby Operator) takes part with a bare replica (memory/MemoryReplica.kt) over its sealed
+commands (/memory/state, /memory/bundle, /memory/apply). It never edits the memory and never merges: a
+history that diverged from it comes back "deferred", and a laptop merges it instead, after which the
+phone fast-forwards. It lets a laptop recover the whole history when no other laptop is online.
+
 A legacy memory.md on the server (from before devices held the memory) is handed to the first device
 with an empty repository and then deleted, so the server ends up with no copy at all.
 """
@@ -25,9 +30,14 @@ from typing import Any
 
 from rigsby_core import config
 from rigsby_core.channel import ChannelClosed, RemoteError
+from rigsby_core.connection import OperatorError
 
 MAX_ROUNDS = 12
 TIMEOUT_S = 60.0
+PHONE = "phone"
+PHONE_PATHS = {"sync.state": "/memory/state", "sync.bundle": "/memory/bundle", "sync.apply": "/memory/apply",
+               "memory.read": "/memory/read"}
+UNAVAILABLE = (ChannelClosed, RemoteError, TimeoutError, OperatorError)
 
 log = logging.getLogger("rigsby.server")
 
@@ -37,10 +47,25 @@ def legacy_path():
 
 
 class MemorySync:
-    def __init__(self, laptops, activity=None):
+    def __init__(self, laptops, activity=None, phone=None, phone_paired=lambda: False):
         self.laptops = laptops
         self.activity = activity
+        self.phone = phone                  # PhoneLink, when the phone takes part
+        self.phone_paired = phone_paired
         self._lock = threading.Lock()
+
+    # --- devices: laptops over their channel, the phone over its commands ------------------------
+
+    def _devices(self) -> list[str]:
+        online = list(self.laptops.connected())
+        if self.phone is not None and self.phone.connected and self.phone_paired():
+            online.append(PHONE)
+        return online
+
+    def _request(self, device: str, method: str, params: dict[str, Any] | None = None) -> Any:
+        if device == PHONE:
+            return self.phone.call(PHONE_PATHS[method], params or {}, timeout=TIMEOUT_S)
+        return self.laptops.request(device, method, params or {}, timeout=TIMEOUT_S)
 
     def announce(self, key_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """A device changed its memory (or connected): converge now. Returns when done."""
@@ -51,17 +76,21 @@ class MemorySync:
 
     def _converge(self) -> dict[str, Any]:
         outcome = {"transfers": 0, "conflicts": []}
+        deferred: set[tuple[str, str]] = set()   # (source, target) pairs the target cannot merge
         for _ in range(MAX_ROUNDS):
             states = self._states()
             if self._seed_legacy(states):
                 continue
-            pair = self._next_transfer(states)
+            pair = self._next_transfer(states, deferred)
             if pair is None:
                 break
             source, target = pair
             status = self._transfer(source, target, states[target]["commits"])
             if status is None:
                 break
+            if status == "deferred":
+                deferred.add(pair)
+                continue
             outcome["transfers"] += 1
             if status == "conflict":
                 outcome["conflicts"].append(target)
@@ -73,10 +102,10 @@ class MemorySync:
 
     def _states(self) -> dict[str, dict[str, Any]]:
         states = {}
-        for key_id in self.laptops.connected():
+        for key_id in self._devices():
             try:
-                state = self.laptops.request(key_id, "sync.state", timeout=TIMEOUT_S)
-            except (ChannelClosed, RemoteError, TimeoutError) as e:
+                state = self._request(key_id, "sync.state")
+            except UNAVAILABLE as e:
                 log.info("Memory state from %s unavailable: %s", key_id, e)
                 continue
             if isinstance(state, dict):
@@ -84,7 +113,8 @@ class MemorySync:
         return states
 
     @staticmethod
-    def _next_transfer(states: dict[str, dict[str, Any]]) -> tuple[str, str] | None:
+    def _next_transfer(states: dict[str, dict[str, Any]],
+                       deferred: set[tuple[str, str]] = frozenset()) -> tuple[str, str] | None:
         """(source, target): a device to pull into, and a device whose head it lacks. A device waiting on
         the user for a conflict neither receives nor gives history until it is resolved (otherwise the
         other side of the conflict would pull it and hit the same conflict)."""
@@ -94,18 +124,19 @@ class MemorySync:
             have = set(t.get("commits") or [])
             for source in devices:
                 head = states[source].get("head")
-                if source != target and head and head != t.get("head") and head not in have:
+                if (source != target and head and head != t.get("head") and head not in have
+                        and (source, target) not in deferred):
                     return source, target
         return None
 
     def _transfer(self, source: str, target: str, exclude: list[str]) -> str | None:
         try:
-            reply = self.laptops.request(source, "sync.bundle", {"exclude": exclude}, timeout=TIMEOUT_S)
+            reply = self._request(source, "sync.bundle", {"exclude": exclude})
             bundle = (reply or {}).get("bundle")
             if not bundle:
                 return None
-            result = self.laptops.request(target, "sync.apply", {"bundle": bundle}, timeout=TIMEOUT_S)
-        except (ChannelClosed, RemoteError, TimeoutError) as e:
+            result = self._request(target, "sync.apply", {"bundle": bundle})
+        except UNAVAILABLE as e:
             log.info("Memory transfer %s -> %s failed: %s", source, target, e)
             return None
         status = str((result or {}).get("status", ""))
@@ -114,14 +145,15 @@ class MemorySync:
 
     def _seed_legacy(self, states: dict[str, dict[str, Any]]) -> bool:
         path = legacy_path()
-        if not path.exists() or not states:
+        laptops = sorted(k for k in states if k != PHONE)   # only a laptop can take it (it commits)
+        if not path.exists() or not laptops:
             return False
         # The device adopts it (empty repository) or adds the notes it lacks (as one commit); either way
         # the next round shares it with the other devices.
-        target = sorted(states)[0]
+        target = laptops[0]
         try:
-            self.laptops.request(target, "sync.seed", {"text": path.read_text()}, timeout=TIMEOUT_S)
-        except (ChannelClosed, RemoteError, TimeoutError) as e:
+            self._request(target, "sync.seed", {"text": path.read_text()})
+        except UNAVAILABLE as e:
             log.info("Could not hand the server's old memory.md to %s: %s", target, e)
             return False
         path.unlink()

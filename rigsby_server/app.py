@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from http import HTTPStatus
 from typing import Any, Callable
 
@@ -64,7 +65,8 @@ class RigsbyServer:
         self.laptops = Laptops()
         self.activity = Activity()
         self.enrollment = Enrollment(mail.from_env() if mailer == "env" else mailer, self.activity)
-        self.sync = MemorySync(self.laptops, self.activity)
+        self.sync = MemorySync(self.laptops, self.activity, phone=self.phone,
+                               phone_paired=lambda: devices.phone() is not None)
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
                          make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
         self._server = None
@@ -129,6 +131,7 @@ class RigsbyServer:
         self.activity.connected(role)
         try:
             if role == "phone":
+                threading.Thread(target=self._sync_when_phone_connects, daemon=True, name="rigsby-memory-sync").start()
                 self.phone.serve(ws, key, hello)
             else:
                 peer = Peer(ws, key, challenge, sending="down", receiving="up", handlers=self._laptop_handlers(key_id))
@@ -140,6 +143,13 @@ class RigsbyServer:
         finally:
             log.info("%s %s disconnected", role.capitalize(), key_id)
             self.activity.disconnected(role)
+
+    def _sync_when_phone_connects(self) -> None:
+        deadline = time.monotonic() + 10
+        while not self.phone.connected and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if self.phone.connected:
+            self.sync.announce("phone")
 
     # --- laptop requests --------------------------------------------------------------------------
 
