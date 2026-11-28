@@ -84,16 +84,31 @@ The server keeps no memory. Each device holds `memory.md` in a git repository (`
 - `DeviceMemory` is what the orchestrator gets for a run: `for_prompt()` asks the laptop that started the run (else any online laptop) for `memory.read` before every decision, keeping the last copy only for the run; `add(note)` sends `memory.append` to that laptop, which commits it, then starts a sync. `NoMemory` when there is no device.
 - `MemorySync.announce` (the laptop's `sync.announce`) runs one coordination at a time: `sync.state` from every online laptop, then for a laptop that lacks another's head, `sync.bundle {exclude}` from the other and `sync.apply` on it (up to date, fast-forward, merged, or conflict), until all heads match. Bundles exist only in memory. A device waiting on a conflict neither gives nor receives history until the user resolves it. The phone takes part through its `/memory/*` commands; it only fast-forwards and answers `deferred` to history that diverged from it, so that pair is skipped and a laptop merges instead. The phone connecting starts a sync. An old `memory.md` on the server goes to the first device (`sync.seed`) and is deleted.
 
-## Claude Code jobs (`jobs.py`)
+## Claude Code jobs (`jobs.py`, `runs.RunJobs`)
 
-The server stores no jobs. `JobRelay` only passes them on. `jobs.create` asks every connected laptop
-`jobs.access` (in parallel), refuses with each laptop's reason when none has Claude Code, else sends
-`job.add` to the named laptop (by name or a key-id prefix) or the least busy one, preferring the requester.
-`jobs.list` and `jobs.cancel` are gathered live from the laptops. A laptop's `job.changed` event is
-passed on to the other laptops and to the phone (`/jobs/changed`). The phone nudges with a `jobs` event;
-the server fetches `/jobs/outbox` (`create`, `cancel` or `list`) and answers with
-`/jobs/state {jobs, laptops, created?, cancelled?, error?}`. A laptop that only ran a short command, or
-runs an older Rigsby, answers `unknown_method` and is shown as not taking jobs.
+The server stores no jobs. `JobRelay` only passes them on.
+
+- `jobs.create` asks every connected laptop `jobs.access` (in parallel). If none has Claude Code, it refuses with each laptop's reason. Otherwise it sends `job.add` to the named laptop (by name or key-id prefix), or to the least busy one, preferring the requester.
+- `jobs.list` and `jobs.cancel` are gathered live from the laptops.
+- A laptop's `job.changed` event is passed on to the other laptops and to the phone (`/jobs/changed`).
+- `when` ("18:30", "in 2h") goes to the laptop as written, and the laptop reads it in its own time zone.
+- A laptop that only ran a short command, or runs an older Rigsby, answers `unknown_method` and is shown as not taking jobs.
+
+Runs reach the relay through `RunJobs`, which `Runs` gives the orchestrator.
+
+- **Actions:** `claude_code_job (prompt, folder, laptop?, when?)`, `claude_code_jobs` and `claude_code_cancel (job_id)`, described to the model in `planner.JOBS_PROMPT`.
+- **Folder:** the model takes the folder and laptop from the user's saved notes. It asks, then remembers, when the notes don't say. A folder must be a full path (`/…` or `~/…`).
+- **Phone-free start:** objectives about code start without the phone (`_MENTIONS_CODE`).
+- **Approval:** a job is confirmed only when the model marks it sensitive.
+
+## Voice commands from the phone (`phone_voice.py`)
+
+1. The phone nudges `voice`.
+2. `PhoneVoice` fetches the transcript with `/voice/outbox`.
+3. It starts a run with origin `phone`, like a laptop's push-to-talk, and answers `/voice/started {run_id}` or `{error}`.
+4. When the run ends, it sends `/voice/finished {run_id, status, summary}`.
+
+The run's events go to the laptops, as for any run. So do its approvals and questions.
 
 ## `rigsby_server/history.py`
 `list_runs`, `read_run`, `screenshot`, `memory_json`, `write_memory(text, base)` (raises `MemoryConflict`). The portal's `LocalBackend` and the server's RPC handlers use it.
