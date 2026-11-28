@@ -47,6 +47,14 @@ class Laptops:
         with self.changed:
             self.changed.notify_all()
 
+    def request(self, key_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
+        """A request to one laptop. Raises ChannelClosed if it is not connected, RemoteError, TimeoutError."""
+        with self._lock:
+            peer = self._peers.get(key_id)
+        if peer is None:
+            raise ChannelClosed(f"laptop {key_id} is not connected")
+        return peer.request(method, params or {}, timeout=timeout)
+
     def connected(self) -> list[str]:
         with self._lock:
             return list(self._peers)

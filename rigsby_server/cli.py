@@ -4,7 +4,7 @@
     rigsby-server profile [add|remove EMAIL] the emails that may sign devices in (codes are emailed)
     rigsby-server mail-test EMAIL           send a test code, to check the Resend setup
     rigsby-server devices | unpair KEY_ID   signed-in devices
-    rigsby-server slack|github|atlas|memory  connectors and notes (they run here, with the agent)
+    rigsby-server slack|github|atlas        connectors (they run here, with the agent)
 """
 
 from __future__ import annotations
@@ -229,36 +229,6 @@ def cmd_atlas(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_memory(args: argparse.Namespace) -> int:
-    import os
-    import subprocess
-
-    from rigsby_server import memory
-
-    match args.action:
-        case "add":
-            note = memory.add(" ".join(args.text))
-            print(f"Noted: {note}")
-        case "forget":
-            print(f"Forgot: {memory.forget(args.number)}")
-        case "edit":
-            path = memory.path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-            return subprocess.call([os.environ.get("EDITOR", "open"), str(path)])
-        case "path":
-            print(memory.path())
-        case _:
-            notes = memory.notes()
-            if not notes:
-                print(f"No notes yet. Say \"remember …\" to Rigsby, or: rigsby-server memory add \"…\"  ({memory.path()})")
-            for i, note in enumerate(notes, 1):
-                print(f"{i:3}. {note}")
-    return 0
-
-
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rigsby-server", description="The Rigsby server: the agent your phone and laptop connect to.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -316,16 +286,6 @@ def build_parser() -> argparse.ArgumentParser:
     csub.add_parser("disable", help="turn Atlas off")
     p.set_defaults(func=cmd_atlas)
 
-    p = sub.add_parser("memory", help="notes Rigsby keeps between runs")
-    msub = p.add_subparsers(dest="action")
-    msub.add_parser("list", help="show the notes (default)")
-    m = msub.add_parser("add", help="add a note")
-    m.add_argument("text", nargs="+")
-    m = msub.add_parser("forget", help="remove a note by its number")
-    m.add_argument("number", type=int)
-    msub.add_parser("edit", help="open the memory file in $EDITOR")
-    msub.add_parser("path", help="print where the memory file is")
-    p.set_defaults(func=cmd_memory)
     return parser
 
 

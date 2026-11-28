@@ -60,8 +60,6 @@ LAPTOP_REQUESTS = {
     "runs.list": "looked at the run history",
     "runs.get": "looked at a past run",
     "runs.screenshot": "looked at a past run",
-    "memory.get": "read Rigsby's notes",
-    "memory.put": "updated Rigsby's notes",
 }
 # Frequent polling, not worth a line: status, run.status. phone.call is logged by the phone command.
 
@@ -116,6 +114,12 @@ class Activity:
 
     def sign_in_refused(self, role: str) -> None:
         self.add("Server", f"refused a {_role(role).lower()} sign-in (wrong code)")
+
+    def memory_synced(self, how: str) -> None:
+        self.add("Server", "synced the memory between devices" + (" (merged)" if how == "merged" else ""))
+
+    def memory_conflict(self) -> None:
+        self.add("Server", "found a memory conflict for the user to resolve")
 
     def laptop_request(self, method: str, params: dict[str, Any] | None = None) -> None:
         text = LAPTOP_REQUESTS.get(method)

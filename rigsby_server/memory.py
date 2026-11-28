@@ -1,73 +1,67 @@
-"""Rigsby's memory: notes the user asked it to keep, in ~/.config/rigsby/memory.md.
+"""Rigsby's memory, as the agent sees it during a run. The server keeps no copy.
 
-A plain Markdown file so it is easy to read and edit by hand (or in the portal). Each note
-is a "- " bullet; anything else in the file (headings, blank lines) is kept as written.
-The whole file is given to the agent on every run, so keep notes short and free of secrets.
+The memory lives in a git repository on each of the user's devices (rigsby_client/memory_repo.py) and
+is kept in step by sync.py. For a run, `DeviceMemory` reads it from the device that started the run
+(or any online device) and sends `remember` notes back to that device, which commits them; the
+server then shares the commit with the other devices.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 
-from rigsby_core import config
+from rigsby_core import notes
+from rigsby_core.channel import ChannelClosed, RemoteError
 
-MAX_NOTE_CHARS = 500
-MAX_PROMPT_CHARS = 8000
-_lock = threading.Lock()
-
-
-def path():
-    return config.config_dir() / "memory.md"
+log = logging.getLogger("rigsby.server")
 
 
-def read() -> str:
-    p = path()
-    return p.read_text() if p.exists() else ""
+class MemoryUnavailable(Exception):
+    pass
 
 
-def write(text: str) -> None:
-    p = path()
-    with _lock:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".md.tmp")
-        tmp.write_text(text if text.endswith("\n") or not text else text + "\n")
-        tmp.replace(p)
+class NoMemory:
+    """No device to hold the memory (or in tests)."""
 
-
-def notes() -> list[str]:
-    return [line[2:].strip() for line in read().splitlines() if line.startswith("- ") and line[2:].strip()]
-
-
-def add(note: str) -> str:
-    note = " ".join(note.split())[:MAX_NOTE_CHARS]
-    if not note:
-        raise ValueError("empty note")
-    with _lock:
-        p = path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        text = p.read_text() if p.exists() else ""
-        if text and not text.endswith("\n"):
-            text += "\n"
-        p.write_text(text + f"- {note}\n")
-    return note
-
-
-def forget(number: int) -> str:
-    """Remove note `number` (1-based, as `notes()` lists them). Returns the removed note."""
-    lines = read().splitlines()
-    bullets = [i for i, line in enumerate(lines) if line.startswith("- ") and line[2:].strip()]
-    if not 1 <= number <= len(bullets):
-        raise IndexError(f"there is no note {number}")
-    removed = lines.pop(bullets[number - 1])[2:].strip()
-    write("\n".join(lines))
-    return removed
-
-
-def for_prompt() -> str:
-    """The memory as it goes into the agent's prompt ('' if there is none)."""
-    text = read().strip()
-    if not text:
+    def for_prompt(self) -> str:
         return ""
-    if len(text) > MAX_PROMPT_CHARS:
-        text = text[:MAX_PROMPT_CHARS] + "\n(memory truncated)"
-    return text
+
+    def add(self, note: str) -> str:
+        raise MemoryUnavailable("no device is online to keep the note")
+
+
+class DeviceMemory:
+    def __init__(self, laptops, origin: str | None, sync=None):
+        self.laptops = laptops
+        self.origin = origin
+        self.sync = sync
+        self._last = ""
+
+    def _devices(self) -> list[str]:
+        online = self.laptops.connected()
+        return ([self.origin] if self.origin in online else []) + [k for k in online if k != self.origin]
+
+    def for_prompt(self) -> str:
+        """Read fresh for every decision, so edits apply mid-run; the last copy if no device answers."""
+        for key_id in self._devices():
+            try:
+                self._last = str((self.laptops.request(key_id, "memory.read", timeout=10) or {}).get("text", ""))
+                break
+            except (ChannelClosed, RemoteError, TimeoutError) as e:
+                log.info("Memory read from %s failed: %s", key_id, e)
+        return notes.for_prompt(self._last)
+
+    def add(self, note: str) -> str:
+        note = notes.clean_note(note)
+        for key_id in self._devices():
+            try:
+                self.laptops.request(key_id, "memory.append", {"note": note}, timeout=20)
+            except (ChannelClosed, RemoteError, TimeoutError) as e:
+                log.info("Memory note to %s failed: %s", key_id, e)
+                continue
+            if self.sync is not None:
+                threading.Thread(target=self.sync.announce, args=(key_id,), daemon=True,
+                                 name="rigsby-memory-sync").start()
+            return note
+        raise MemoryUnavailable("no device is online to keep the note")

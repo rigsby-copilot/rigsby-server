@@ -109,11 +109,11 @@ Devices paired with the older pairing codes keep working.
 
 They live with the agent, so set them up on the server: `rigsby-server slack setup`,
 `rigsby-server github setup` (after `gh auth login` as the service user), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
-Copy `~/.config/rigsby/memory.md` from the laptop if you want to keep your notes.
+The memory lives on your devices, not here: an old `~/.config/rigsby/memory.md` on the server is handed to the first laptop that syncs and then deleted.
 
 Claude Code tasks now run against the server's copies of repositories, not your laptop's.
 
 ## Backups
 
-`~/.config/rigsby` (pairing keys, connector setups, memory) and `~/.local/share/rigsby/runs`
+`~/.config/rigsby` (device keys, the profile, connector setups) and `~/.local/share/rigsby/runs`
 (run logs with screenshots). The keys are secrets: encrypt backups.

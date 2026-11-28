@@ -14,7 +14,8 @@ Requests a laptop may make:
     run.start {objective, spoken?, selected_text?, source?, previous?, model?, max_steps?} -> {run_id}
     run.cancel {run_id}      run.status {run_id}
     phone.call {path, payload?, binary?, retries?, timeout?} -> {data} | {meta, data_b64}
-    runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}   memory.get   memory.put {text, base?}
+    runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}
+    sync.announce            this laptop's memory changed or it connected: sync the devices (sync.py)
 Events and requests the server sends: ui.info, ui.decision, ui.result, run.finished; ui.confirm, ui.ask.
 """
 
@@ -39,6 +40,7 @@ from rigsby_core.handshake import CLOSE_UNAUTHORIZED, HandshakeError, server_sid
 from rigsby_server import devices
 from rigsby_server import mail
 from rigsby_server.enrollment import Enrollment
+from rigsby_server.sync import MemorySync
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.laptops import Laptops
 from rigsby_server.phone_link import PhoneLink
@@ -62,8 +64,9 @@ class RigsbyServer:
         self.laptops = Laptops()
         self.activity = Activity()
         self.enrollment = Enrollment(mail.from_env() if mailer == "env" else mailer, self.activity)
+        self.sync = MemorySync(self.laptops, self.activity)
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
-                         make_orchestrator=make_orchestrator, activity=self.activity)
+                         make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
         self._server = None
         self._thread: threading.Thread | None = None
 
@@ -177,8 +180,7 @@ class RigsbyServer:
             "runs.list": lambda p: history.list_runs(int(p.get("limit") or history.MAX_RUNS)),
             "runs.get": lambda p: history.read_run(str(p.get("id", ""))),
             "runs.screenshot": self._screenshot,
-            "memory.get": lambda p: history.memory_json(),
-            "memory.put": self._memory_put,
+            "sync.announce": lambda p: self.sync.announce(key_id, p),
         }
 
     def status(self) -> dict[str, Any]:
@@ -216,15 +218,6 @@ class RigsbyServer:
     def _screenshot(self, p: dict[str, Any]) -> dict[str, Any] | None:
         data = history.screenshot(str(p.get("id", "")), str(p.get("name", "")))
         return None if data is None else {"data_b64": crypto.b64(data)}
-
-    def _memory_put(self, p: dict[str, Any]) -> dict[str, Any]:
-        text, base = p.get("text"), p.get("base")
-        if not isinstance(text, str):
-            raise RemoteError("invalid", "text must be a string")
-        try:
-            return history.write_memory(text, base if isinstance(base, str) else None)
-        except history.MemoryConflict as e:
-            raise RemoteError("conflict", str(e)) from e
 
 
 def _key(role: str, key_id: str) -> bytes | None:

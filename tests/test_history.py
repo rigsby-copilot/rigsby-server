@@ -1,10 +1,8 @@
-"""Run history and memory as the server serves them to laptops (runs.list/get/screenshot, memory.get/put)."""
+"""Run history as the server serves it to laptops (runs.list/get/screenshot)."""
 import json
 
-import pytest
-
 from rigsby_core import config
-from rigsby_server import history, memory
+from rigsby_server import history
 
 
 def make_run(run_id, objective, status="completed"):
@@ -31,14 +29,3 @@ def test_paths_outside_the_run_logs_are_refused():
     assert history.read_run("../../etc") is None
     assert history.screenshot("20260102-090000", "task.json") is None
     assert history.screenshot("20260102-090000", "../step_01.png") is None
-
-
-def test_memory_save_refuses_to_overwrite_a_newer_note():
-    memory.write("- old\n")
-    memory.add("added by voice")
-    with pytest.raises(history.MemoryConflict):
-        history.write_memory("- old\n- typed\n", base="- old\n")
-    assert memory.notes() == ["old", "added by voice"]
-    current = memory.read()
-    history.write_memory(current + "- typed\n", base=current)
-    assert memory.notes() == ["old", "added by voice", "typed"]
