@@ -20,10 +20,12 @@ from rigsby_server.agent.orchestrator import Orchestrator
 from rigsby_server.connectors.slack import SlackConnector
 from rigsby_core.channel import RemoteError
 from rigsby_core.phone import Phone
-from rigsby_core.models.task import Task, TaskStatus
+from rigsby_core.models.job import summary
+from rigsby_core.models.task import StepResult, Task, TaskStatus
 from rigsby_server import devices
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.memory import DeviceMemory
+from rigsby_server.jobs import laptop_name
 from rigsby_server.laptops import Laptops, RemoteUI
 from rigsby_server.phone_link import PhoneLink
 
@@ -46,13 +48,61 @@ class Run:
                 "task": self.task.to_json() if self.task is not None else None}
 
 
+PHONE_ORIGIN = "phone"  # a run started by voice on the phone (no laptop connection behind it)
+
+
+class RunJobs:
+    """Claude Code jobs for one run's orchestrator, as step results (the relay in jobs.py does the work)."""
+
+    def __init__(self, relay, origin: str | None):
+        self.relay = relay
+        self.origin = origin or ""
+        self.created_by = PHONE_ORIGIN if origin == PHONE_ORIGIN else (laptop_name(origin) if origin else "Rigsby")
+
+    def create(self, prompt: str, folder: str, laptop: str = "", when: str = "") -> StepResult:
+        try:
+            job = self.relay.create({"prompt": prompt, "folder": folder, "laptop": laptop, "when": when},
+                                    created_by=self.created_by, requester=self.origin)
+        except RemoteError as e:
+            return StepResult(False, f"no job was started: {e.message}")
+        # The laptop read `when` in the user's time zone; the server's clock may be in another one.
+        at = f" It is scheduled for {when}." if job.get("run_at") and when else ""
+        return StepResult(True, f"job {job['id']} handed to {job['laptop_name']}, in {job['folder']}.{at} "
+                                "It runs there by itself; the user is told when it ends.")
+
+    def list(self) -> StepResult:
+        try:
+            listing = self.relay.list()
+        except RemoteError as e:
+            return StepResult(False, e.message)
+        lines = []
+        for lap in listing.get("laptops") or []:
+            lines.append(f"laptop {lap['name']}: " + ("takes jobs" if lap["available"] else f"no jobs ({lap['reason']})"))
+        jobs = listing.get("jobs") or []
+        for job in jobs[:15]:
+            detail = job.get("progress") if job.get("status") == "running" else (job.get("error") or job.get("result") or "")
+            detail = " ".join(str(detail).split())
+            lines.append(f"job {job['id']} on {job['laptop_name']}: {job['status']}, “{summary(job, 70)}”"
+                         + (f" — {detail[:400]}" if detail else ""))
+        if not jobs:
+            lines.append("no jobs on the laptops online")
+        return StepResult(True, "\n".join(lines))
+
+    def cancel(self, job_id: str) -> StepResult:
+        try:
+            job = self.relay.cancel({"id": job_id})
+        except RemoteError as e:
+            return StepResult(False, e.message)
+        return StepResult(True, f"job {job['id']} on {job['laptop_name']}: {job['status']}")
+
+
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
-                         max_steps: int, memory=None) -> Orchestrator:
+                         max_steps: int, memory=None, jobs=None) -> Orchestrator:
     from rigsby_server.agent.claude import ClaudeCLI
 
     return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
                         slack=SlackConnector.from_config(), github=GitHub.from_config(),
-                        atlas=Atlas.from_config(), memory=memory)
+                        atlas=Atlas.from_config(), memory=memory, jobs=jobs)
 
 
 class Runs:
@@ -66,6 +116,8 @@ class Runs:
         self.make_orchestrator = make_orchestrator
         self.activity = activity or Activity()
         self.sync = sync
+        self.jobs = None  # the JobRelay (jobs.py), set by the server: runs may hand work to Claude Code
+        self.on_finished: Callable[[Run], None] | None = None  # e.g. tell the phone how its voice command ended
         self._lock = threading.Lock()
         self._current: Run | None = None
         self._finished: OrderedDict[str, Run] = OrderedDict()
@@ -105,9 +157,10 @@ class Runs:
         self.activity.run_started()
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None
+            extra = {"jobs": RunJobs(self.jobs, run.origin)} if self.jobs is not None else {}
             orchestrator = self.make_orchestrator(phone, ui, run.cancel, model=params.get("model") or self.model,
                                                   max_steps=int(params.get("max_steps") or self.max_steps),
-                                                  memory=DeviceMemory(self.laptops, run.origin, self.sync))
+                                                  memory=DeviceMemory(self.laptops, run.origin, self.sync), **extra)
             task = orchestrator.run(run.objective, spoken=bool(params.get("spoken")),
                                     selected_text=params.get("selected_text"), source=params.get("source") or "cli",
                                     previous=params.get("previous"))
@@ -122,3 +175,8 @@ class Runs:
             while len(self._finished) > KEEP_FINISHED:
                 self._finished.popitem(last=False)
         self.laptops.broadcast("run.finished", {"run_id": run.run_id, "task": task.to_json()})
+        if self.on_finished is not None:
+            try:
+                self.on_finished(run)
+            except Exception:  # noqa: BLE001
+                pass
