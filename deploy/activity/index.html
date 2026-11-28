@@ -59,23 +59,13 @@
 </head>
 <body>
 <main>
-  <header>
-    <div>
-      <h1>Rigsby activity</h1>
-      <p class="sub">What the server is doing right now. No prompts, screen content, messages or device details are ever shown.</p>
-    </div>
+  <header style="width: 100%; justify-content: center;">
+    <h1>Activity Log</h1>
   </header>
-
-  <div class="status" aria-live="polite">
-    <span class="pill"><span class="dot" id="phone-dot"></span><span id="phone">Phone</span></span>
-    <span class="pill"><span class="dot" id="laptop-dot"></span><span id="laptop">Laptop</span></span>
-    <span class="pill"><span class="dot" id="run-dot"></span><span id="run">Idle</span></span>
-  </div>
 
   <section class="log" id="log" aria-label="Activity log">
     <div class="empty" id="empty">Waiting for activity…</div>
   </section>
-  <footer id="footer">Updates every few seconds. The log starts empty when the server restarts.</footer>
 </main>
 
 <script>
