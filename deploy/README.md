@@ -87,7 +87,7 @@ uv run rigsby-server pair laptop                        # prints a code
 ## 6. Connectors and memory
 
 They live with the agent, so set them up on the server: `rigsby-server slack setup`,
-`rigsby-server github setup` (after `gh auth login` as `rigsby`), `rigsby-server city setup --url …`.
+`rigsby-server github setup` (after `gh auth login` as `rigsby`), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
 Copy `~/.config/rigsby/memory.md` from the laptop if you want to keep your notes.
 
 Claude Code tasks now run against the server's copies of repositories, not your laptop's.
