@@ -91,6 +91,8 @@ The server stores no jobs. `JobRelay` only passes them on.
 - `jobs.create` asks every connected laptop `jobs.access` (in parallel). If none has Claude Code, it refuses with each laptop's reason. Otherwise it sends `job.add` to the named laptop (by name or key-id prefix), or to the least busy one, preferring the requester.
 - `jobs.list` and `jobs.cancel` are gathered live from the laptops.
 - A laptop's `job.changed` event is passed on to the other laptops and to the phone (`/jobs/changed`).
+- The phone's `jobs` nudge gets `/jobs/state {jobs, laptops}` (`JobRelay.to_phone`).
+- A laptop's portal shows the same list through `jobs.list` and `jobs.cancel`.
 - `when` ("18:30", "in 2h") goes to the laptop as written, and the laptop reads it in its own time zone.
 - A laptop that only ran a short command, or runs an older Rigsby, answers `unknown_method` and is shown as not taking jobs.
 
