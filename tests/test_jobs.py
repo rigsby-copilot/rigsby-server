@@ -40,6 +40,7 @@ class Phone(FakeOperator):
 
     def __init__(self, server, spoken=None):
         self.changes: list[dict] = []
+        self.states: list[dict] = []
         self.voice: list[tuple[str, dict]] = []
         self.spoken = spoken
         super().__init__(url(server), handler=self.handle)
@@ -47,6 +48,8 @@ class Phone(FakeOperator):
     def handle(self, path, body):
         if path == "/jobs/changed":
             self.changes.append(body["job"])
+        elif path == "/jobs/state":
+            self.states.append(body)
         elif path == "/voice/outbox":
             return "json", {"text": self.spoken}
         elif path.startswith("/voice/"):
@@ -277,3 +280,15 @@ def test_the_portal_lists_jobs_across_laptops_and_cancels_one(two, tmp_path):
         assert status == 403   # other websites can't cancel your jobs
     finally:
         portal.stop()
+
+
+def test_the_phone_sees_the_jobs_on_every_laptop(two, tmp_path):
+    server, mine, my_jobs, office, office_jobs = two
+    job = mine.request("jobs.create", {"prompt": "nightly cleanup", "folder": str(tmp_path), "when": "in 2h"}, timeout=30)
+    phone = Phone(server)
+    assert wait_for(lambda: server.phone.connected)
+    phone.ws.send(json.dumps({"type": "event", "name": "jobs"}))
+    assert wait_for(lambda: phone.states, timeout=10)
+    state = phone.states[0]
+    assert [(j["id"], j["laptop_name"]) for j in state["jobs"]] == [(job["id"], "office mac")]
+    assert {lap["name"] for lap in state["laptops"]} == {"office mac", "test laptop"}

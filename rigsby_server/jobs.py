@@ -12,6 +12,8 @@ online, so jobs on a laptop that is offline don't show until it is back.
     server -> laptop   jobs.access, job.add, jobs.list, job.cancel      (client/rigsby_client/jobs.py)
                        event job.changed {job}                          (passed on to the other laptops)
     server -> phone    /jobs/changed {job}                              (it tells the user when a job ends)
+    phone  -> server   {"type": "event", "name": "jobs"}                "show me the jobs"
+    server -> phone    /jobs/state {jobs, laptops}                      (every laptop online; read-only on the phone)
 
 Jobs are usually created by Rigsby's agent (runs.RunJobs) from a spoken or typed command: it takes the
 project's folder from the user's memory. `when` ("18:30", "in 2h") is read by the laptop, in its time zone.
@@ -156,6 +158,14 @@ class JobRelay:
         if self.phone.connected:
             threading.Thread(target=self._tell_phone, args=("/jobs/changed", {"job": job}), daemon=True,
                              name="rigsby-job-phone").start()
+
+    def to_phone(self) -> None:
+        """The phone asked to see the jobs: send it the list from every laptop online."""
+        try:
+            state = self.list()
+        except RemoteError as e:
+            state = {"jobs": [], "laptops": [], "error": e.message}
+        self._tell_phone("/jobs/state", state)
 
     def _tell_phone(self, path: str, payload: dict[str, Any]) -> None:
         try:

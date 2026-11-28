@@ -89,6 +89,8 @@ class RigsbyServer:
             self.clipboard.from_phone()
         elif name == "voice":
             self.voice.from_phone()
+        elif name == "jobs":
+            self.jobs.to_phone()
 
     # --- lifecycle --------------------------------------------------------------------------------
 
