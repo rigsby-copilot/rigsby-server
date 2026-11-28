@@ -62,13 +62,21 @@ sudo certbot certonly --nginx -d server.rigsby.rahulbaradol.in
 Then install the site:
 
 ```bash
-sudo mkdir -p /var/www/certbot
+sudo mkdir -p /var/www/certbot /var/www/rigsby
+sudo cp deploy/activity/index.html /var/www/rigsby/index.html   # the public activity page
 sudo cp deploy/nginx-rigsby.conf /etc/nginx/conf.d/rigsby.conf
 sudo rm -f /etc/nginx/sites-enabled/default           # optional: nothing else on this instance
 sudo nginx -t && sudo systemctl reload nginx
 curl https://server.rigsby.rahulbaradol.in/health
 sudo certbot renew --dry-run                           # renewal works with the site in place
 ```
+
+`https://server.rigsby.rahulbaradol.in/` is now a public, live activity log: nginx serves the static
+page, which polls `/activity.json` every few seconds. It shows only kinds of events ("Laptop started
+a run", "Claude chose the next step: tap", "Rigsby asked the phone to lock"), never prompts, typed
+text, apps, screen content, Slack or GitHub details, device names or IP addresses
+(`laptop/rigsby/server/activity.py`). It does show *when* Rigsby is used. After pulling a new
+version of the page, copy it again: `sudo cp deploy/activity/index.html /var/www/rigsby/`.
 
 ## 5. Pair the phone and the laptop
 

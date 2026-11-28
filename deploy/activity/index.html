@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rigsby activity</title>
+<meta name="description" content="What the Rigsby server is doing, with every personal detail left out.">
+<style>
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --text: #16181d; --muted: #646b78; --line: #e3e6eb;
+    --ok: #1f9d55; --off: #9aa2b1; --busy: #3f6ef5; --bad: #d93a3a;
+    --phone: #7a4ff0; --laptop: #0f8b8d; --claude: #c2642d; --rigsby: #3f6ef5; --server: #646b78;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115; --surface: #171a20; --text: #e8eaee; --muted: #9aa2b1; --line: #2a2f39;
+      --ok: #3fcf7f; --off: #5d6472; --busy: #6f93ff; --bad: #ff6b6b;
+      --phone: #a98bff; --laptop: #3cc6c8; --claude: #f0955a; --rigsby: #6f93ff; --server: #9aa2b1;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+  .status { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+          background: var(--surface); border: 1px solid var(--line); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
+  .dot.on { background: var(--ok); } .dot.busy { background: var(--busy); animation: pulse 1.4s ease-in-out infinite; }
+  .dot.bad { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .dot.busy { animation: none; } }
+  .log { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .row { display: grid; grid-template-columns: 74px 78px 1fr; gap: 10px; align-items: baseline;
+         padding: 9px 14px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row.new { animation: fade 1.2s ease-out; }
+  @keyframes fade { from { background: color-mix(in srgb, var(--busy) 12%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { .row.new { animation: none; } }
+  time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .actor { font-weight: 600; font-size: 13px; }
+  .actor.Phone { color: var(--phone); } .actor.Laptop { color: var(--laptop); } .actor.Claude { color: var(--claude); }
+  .actor.Rigsby { color: var(--rigsby); } .actor.Server, .actor.Device { color: var(--server); }
+  .text { overflow-wrap: anywhere; }
+  .count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .empty { padding: 28px 14px; color: var(--muted); text-align: center; }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 14px; }
+  @media (max-width: 480px) {
+    .row { grid-template-columns: 1fr; gap: 0; }
+    .row .meta { display: flex; gap: 8px; }
+  }
+  @media (min-width: 481px) { .row .meta { display: contents; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Rigsby activity</h1>
+      <p class="sub">What the server is doing right now. No prompts, screen content, messages or device details are ever shown.</p>
+    </div>
+  </header>
+
+  <div class="status" aria-live="polite">
+    <span class="pill"><span class="dot" id="phone-dot"></span><span id="phone">Phone</span></span>
+    <span class="pill"><span class="dot" id="laptop-dot"></span><span id="laptop">Laptop</span></span>
+    <span class="pill"><span class="dot" id="run-dot"></span><span id="run">Idle</span></span>
+  </div>
+
+  <section class="log" id="log" aria-label="Activity log">
+    <div class="empty" id="empty">Waiting for activity…</div>
+  </section>
+  <footer id="footer">Updates every few seconds. The log starts empty when the server restarts.</footer>
+</main>
+
+<script>
+(() => {
+  const MAX_ROWS = 300, POLL_MS = 3000;
+  const $ = id => document.getElementById(id);
+  let last = 0, boot = null, timer = null;
+
+  const fmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+  function when(t) {
+    const d = new Date(t * 1000), today = new Date();
+    return d.toDateString() === today.toDateString() ? fmt.format(d) : day.format(d) + ' ' + fmt.format(d).slice(0, 5);
+  }
+
+  function row(e, fresh) {
+    const r = document.createElement('div');
+    r.className = 'row' + (fresh ? ' new' : '');
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const time = document.createElement('time');
+    time.dateTime = new Date(e.t * 1000).toISOString(); time.textContent = when(e.t);
+    const actor = document.createElement('span');
+    actor.className = 'actor ' + String(e.actor).replace(/[^A-Za-z]/g, '');
+    actor.textContent = e.actor;
+    meta.append(time, actor);
+    const text = document.createElement('span'); text.className = 'text'; text.textContent = e.text;
+    if (e.count > 1) { const n = document.createElement('span'); n.className = 'count'; n.textContent = '×' + e.count; text.append(' ', n); }
+    r.dataset.key = e.actor + '|' + e.text;
+    r.append(meta, text);
+    return r;
+  }
+
+  function status(s, ok) {
+    const set = (id, cls, label) => { $(id + '-dot').className = 'dot ' + cls; $(id).textContent = label; };
+    if (!ok) { set('phone', 'bad', 'Server unreachable'); set('laptop', '', 'Laptop'); set('run', '', 'Idle'); return; }
+    set('phone', s.phone_connected ? 'on' : '', s.phone_connected ? 'Phone connected' : 'Phone offline');
+    set('laptop', s.laptops ? 'on' : '', s.laptops ? (s.laptops === 1 ? 'Laptop connected' : s.laptops + ' laptops connected') : 'Laptop offline');
+    set('run', s.running ? 'busy' : '', s.running ? 'Working on a request' : 'Idle');
+  }
+
+  async function get(after) {
+    const res = await fetch('/activity.json?after=' + after, { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    return res.json();
+  }
+
+  async function poll() {
+    try {
+      let data = await get(last);
+      if (boot !== null && data.boot !== boot) {   // the server restarted: its log starts over
+        $('log').replaceChildren(); last = 0; data = await get(0);
+      }
+      boot = data.boot;
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (events.length) {
+        $('empty')?.remove();
+        const log = $('log'), first = last === 0 && !log.querySelector('.row');
+        for (const e of events) {
+          // A repeat of the newest line comes back with a count: replace that line instead of adding one.
+          const top = log.querySelector('.row');
+          if (e.count > 1 && top && top.dataset.key === e.actor + '|' + e.text) top.remove();
+          log.prepend(row(e, !first));
+          last = Math.max(last, e.seq);
+        }
+        while (log.children.length > MAX_ROWS) log.lastChild.remove();
+      }
+      status(data, true);
+    } catch (e) {
+      status(null, false);
+    }
+    timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(timer); poll(); } });
+  poll();
+})();
+</script>
+</body>
+</html>
