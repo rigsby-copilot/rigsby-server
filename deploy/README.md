@@ -2,13 +2,15 @@
 
 The server runs the agent; the phone and your laptop both dial out to it over `wss://`, so the
 instance needs only ports 80 and 443 open (80 is for Let's Encrypt). Every message is also sealed
-with each device's pairing key, so Caddy, which terminates TLS, cannot read or forge commands.
+with each device's pairing key, so nginx, which terminates TLS, cannot read or forge commands.
 
 ## 1. Instance
 
 - Ubuntu 24.04, `t3.small` or larger (Rigsby itself is light; Claude Code needs Node).
 - Security group: inbound 80 and 443 from anywhere, 22 from your IP only.
-- A DNS A record, e.g. `rigsby.example.com`, pointing at the instance's Elastic IP.
+- A DNS A record for `rigsby.rahulbaradol.in` pointing at the instance's Elastic IP. Add it
+  where `rahulbaradol.in`'s DNS is managed; the portfolio itself can stay wherever it is hosted.
+  Check with `dig +short rigsby.rahulbaradol.in` before asking for a certificate.
 
 ## 2. Rigsby
 
@@ -37,15 +39,32 @@ sudo chown root:rigsby /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
 Check it as the service user: `sudo -iu rigsby env $(sudo cat /etc/rigsby/env) claude -p "say hi"`.
 Slack actions use claude.ai connectors, so use the token (not an API key) if you use Slack.
 
-## 4. Service and Caddy
+## 4. Service and nginx
 
 ```bash
 sudo cp deploy/rigsby-server.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now rigsby-server
-sudo apt install -y caddy
-sudo cp deploy/Caddyfile /etc/caddy/Caddyfile   # set your domain first
-sudo systemctl reload caddy
-curl https://rigsby.example.com/health
+curl http://127.0.0.1:8770/health                      # the server answers locally
+```
+
+Get the certificate while nginx still serves only its default site (the Rigsby site refers to the
+certificate files, so it cannot load before they exist). certbot's nginx plugin also renews it:
+
+```bash
+sudo apt install -y nginx certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d rigsby.rahulbaradol.in
+```
+
+Then install the site:
+
+```bash
+sudo mkdir -p /var/www/certbot
+sudo cp deploy/nginx-rigsby.conf /etc/nginx/sites-available/rigsby
+sudo ln -s /etc/nginx/sites-available/rigsby /etc/nginx/sites-enabled/rigsby
+sudo rm -f /etc/nginx/sites-enabled/default           # optional: nothing else on this instance
+sudo nginx -t && sudo systemctl reload nginx
+curl https://rigsby.rahulbaradol.in/health
+sudo certbot renew --dry-run                           # renewal works with the site in place
 ```
 
 ## 5. Pair the phone and the laptop
@@ -58,8 +77,8 @@ uv run rigsby-server pair phone --import pairing.json   # copy ~/.config/rigsby/
 uv run rigsby-server pair laptop                        # prints a code
 ```
 
-- On the phone: Rigsby Operator → **Server URL** → `https://rigsby.example.com`, then **Start operator**.
-- On the laptop: `rigsby connect https://rigsby.example.com` and enter the code.
+- On the phone: Rigsby Operator → **Server URL** → `https://rigsby.rahulbaradol.in`, then **Start operator**.
+- On the laptop: `rigsby connect https://rigsby.rahulbaradol.in` and enter the code.
 - `rigsby status` shows the phone connected.
 
 ## 6. Connectors and memory
