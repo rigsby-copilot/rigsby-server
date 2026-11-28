@@ -128,6 +128,12 @@ class Activity:
     def clipboard_shared(self, actor: str) -> None:
         self.add(actor, "shared its clipboard with the other devices")
 
+    def job_handed(self, actor: str) -> None:
+        self.add(actor, "handed a Claude Code job to a laptop")
+
+    def job_finished(self, status: str) -> None:
+        self.add("Laptop", f"finished a Claude Code job ({status})")
+
     def memory_conflict(self) -> None:
         self.add("Server", "found a memory conflict for the user to resolve")
 
