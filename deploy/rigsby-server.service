@@ -1,5 +1,5 @@
 # systemd unit for the Rigsby server. Install as /etc/systemd/system/rigsby-server.service.
-# Runs as the `rigsby` user, listening on 127.0.0.1:8770 only; Caddy terminates TLS in front of it.
+# Runs as the `rigsby` user, listening on 127.0.0.1:8770 only; nginx terminates TLS in front of it (deploy/nginx-rigsby.conf).
 [Unit]
 Description=Rigsby server (agent for Rigsby Operator and laptop clients)
 After=network-online.target
