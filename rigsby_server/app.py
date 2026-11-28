@@ -16,7 +16,11 @@ Requests a laptop may make:
     phone.call {path, payload?, binary?, retries?, timeout?} -> {data} | {meta, data_b64}
     runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}
     sync.announce            this laptop's memory changed or it connected: sync the devices (sync.py)
-Events and requests the server sends: ui.info, ui.decision, ui.result, run.finished; ui.confirm, ui.ask.
+    clip.send {text}         share text with the other devices' clipboards (clipboard.py)
+    jobs.create {prompt, laptop?, folder?, run_at?}   jobs.list   jobs.cancel {id}   (jobs.py)
+Events a laptop sends: job.changed {job}.
+Events and requests the server sends: ui.info, ui.decision, ui.result, run.finished; ui.confirm, ui.ask;
+clip.received; job.changed; and to a laptop with Claude Code jobs.access, job.add, jobs.list, job.cancel.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from rigsby_core.handshake import CLOSE_UNAUTHORIZED, HandshakeError, server_sid
 from rigsby_server import devices
 from rigsby_server import mail
 from rigsby_server.enrollment import Enrollment
+from rigsby_server.jobs import JobRelay, laptop_name
 from rigsby_server.sync import MemorySync
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.laptops import Laptops
@@ -71,9 +76,16 @@ class RigsbyServer:
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
                          make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
         self.clipboard = Clipboard(self.laptops, self.phone, self.activity)
-        self.phone.on_event = lambda name: self.clipboard.from_phone() if name == "clipboard" else None
+        self.jobs = JobRelay(self.laptops, self.phone, self.activity)
+        self.phone.on_event = self._phone_event
         self._server = None
         self._thread: threading.Thread | None = None
+
+    def _phone_event(self, name: str) -> None:
+        if name == "clipboard":
+            self.clipboard.from_phone()
+        elif name == "jobs":
+            self.jobs.from_phone()
 
     # --- lifecycle --------------------------------------------------------------------------------
 
@@ -139,7 +151,8 @@ class RigsbyServer:
             else:
                 this: list[Peer] = []  # the connection, for the handlers (a run's questions go back to it)
                 peer = Peer(ws, key, challenge, sending="down", receiving="up",
-                            handlers=self._laptop_handlers(key_id, lambda: this[0] if this else None))
+                            handlers=self._laptop_handlers(key_id, lambda: this[0] if this else None),
+                            on_event=lambda name, p: self._laptop_event(key_id, name, p))
                 this.append(peer)
                 self.laptops.attach(key_id, peer)
                 try:
@@ -198,7 +211,14 @@ class RigsbyServer:
             "runs.screenshot": self._screenshot,
             "sync.announce": lambda p: self.sync.announce(key_id, p),
             "clip.send": lambda p: self.clipboard.from_laptop(key_id, p),
+            "jobs.create": lambda p: self.jobs.create(p, created_by=laptop_name(key_id), requester=key_id),
+            "jobs.list": lambda p: self.jobs.list(),
+            "jobs.cancel": self.jobs.cancel,
         }
+
+    def _laptop_event(self, key_id: str, name: str, p: dict[str, Any]) -> None:
+        if name == "job.changed":
+            self.jobs.changed(key_id, p)
 
     def status(self) -> dict[str, Any]:
         run = self.runs.current()
