@@ -75,10 +75,12 @@ class MemorySync:
     # --- one round of coordination at a time -----------------------------------------------------
 
     def _converge(self) -> dict[str, Any]:
-        outcome = {"transfers": 0, "conflicts": []}
+        # devices: how many took part (online and answering), including the one that asked.
+        outcome: dict[str, Any] = {"transfers": 0, "conflicts": [], "devices": 0}
         deferred: set[tuple[str, str]] = set()   # (source, target) pairs the target cannot merge
         for _ in range(MAX_ROUNDS):
             states = self._states()
+            outcome["devices"] = max(outcome["devices"], len(states))
             if self._seed_legacy(states):
                 continue
             pair = self._next_transfer(states, deferred)
