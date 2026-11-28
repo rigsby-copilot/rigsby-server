@@ -35,6 +35,7 @@ class Run:
     run_id: str
     objective: str
     origin: str | None
+    origin_peer: Any = None  # the laptop connection that started it
     cancel: threading.Event = field(default_factory=threading.Event)
     task: Task | None = None
     started_at: float = field(default_factory=time.time)
@@ -72,14 +73,14 @@ class Runs:
     def current(self) -> Run | None:
         return self._current
 
-    def start(self, params: dict[str, Any], origin: str | None) -> dict[str, Any]:
+    def start(self, params: dict[str, Any], origin: str | None, origin_peer: Any = None) -> dict[str, Any]:
         objective = str(params.get("objective") or "").strip()
         if not objective:
             raise RemoteError("invalid", "The objective is empty.")
         with self._lock:
             if self._current is not None:
                 raise RemoteError("busy", f"Rigsby is already working on “{self._current.objective}”.")
-            run = Run(uuid.uuid4().hex[:12], objective, origin)
+            run = Run(uuid.uuid4().hex[:12], objective, origin, origin_peer)
             self._current = run
         threading.Thread(target=self._run, args=(run, params), name=f"rigsby-run-{run.run_id}", daemon=True).start()
         return {"run_id": run.run_id}
@@ -99,7 +100,8 @@ class Runs:
         return run.status_json()
 
     def _run(self, run: Run, params: dict[str, Any]) -> None:
-        ui = RemoteUI(self.laptops, run.run_id, run.origin, run.cancel, activity=self.activity)
+        ui = RemoteUI(self.laptops, run.run_id, run.origin, run.cancel, activity=self.activity,
+                      origin_peer=run.origin_peer)
         self.activity.run_started()
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None

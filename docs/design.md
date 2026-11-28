@@ -63,7 +63,7 @@ server/
 `PhoneLink` implements `Connection` over the phone's socket. A newer phone connection replaces the old one (closed with 4001). Each command is `seal_command(...)` plus `id` and `path`; replies are matched by id, each with its own timeout (default 20 s). With no phone connected, a command fails at once with `OperatorUnreachable`; a disconnect fails all pending commands. Binary replies arrive as `u16 id_len || id || nonce || ct`.
 
 ### `laptops.py`
-`Laptops` tracks one channel per laptop key (newer replaces older), broadcasts events, and `ask()`s a laptop with a deadline and a cancel flag, re-asking on reconnect. `RemoteUI` is the orchestrator's `UserInterface` over it (approval timeout 180 s, answer timeout 300 s).
+`Laptops` tracks each laptop key's channels (several at once, e.g. the background process and a `rigsby status`; at most 8, oldest closed first); requests to a laptop go to its longest-lived channel and fall through to the next if one closes. It broadcasts events, and `ask()`s the channel that started the run (else that laptop's newest, else any) with a deadline and a cancel flag, re-asking on reconnect. `RemoteUI` is the orchestrator's `UserInterface` over it (approval timeout 180 s, answer timeout 300 s).
 
 ### `runs.py`
 `Runs.start/cancel/status`: one run at a time, built by `make_orchestrator(phone, ui, cancel, model=, max_steps=)` (tests pass their own), with the last 20 finished runs kept for `run.status`.
