@@ -9,8 +9,9 @@ Wants=network-online.target
 User=rigsby
 Group=rigsby
 WorkingDirectory=/home/rigsby/rigsby/laptop
-# CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token` on the laptop). Keep this file mode 600.
-EnvironmentFile=/etc/rigsby/env
+# Optional (the leading "-"): CLAUDE_CODE_OAUTH_TOKEN=... from `claude setup-token`, mode 640.
+# Without it, Claude Code uses the service user's own login (`claude` run once as that user).
+EnvironmentFile=-/etc/rigsby/env
 Environment=PATH=/home/rigsby/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/home/rigsby/.local/bin/uv run --frozen rigsby-server serve --host 127.0.0.1 --port 8770
 Restart=always
