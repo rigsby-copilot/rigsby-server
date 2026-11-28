@@ -1,0 +1,27 @@
+# systemd unit for the Rigsby server. Install as /etc/systemd/system/rigsby-server.service.
+# Runs as the `rigsby` user, listening on 127.0.0.1:8770 only; Caddy terminates TLS in front of it.
+[Unit]
+Description=Rigsby server (agent for Rigsby Operator and laptop clients)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rigsby
+Group=rigsby
+WorkingDirectory=/home/rigsby/rigsby/laptop
+# CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token` on the laptop). Keep this file mode 600.
+EnvironmentFile=/etc/rigsby/env
+Environment=PATH=/home/rigsby/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/rigsby/.local/bin/uv run --frozen rigsby-server serve --host 127.0.0.1 --port 8770
+Restart=always
+RestartSec=3
+
+# Hardening: Rigsby only needs its own home (config, runs, Claude Code) and the network.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/rigsby
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

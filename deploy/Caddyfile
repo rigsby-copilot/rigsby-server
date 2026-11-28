@@ -1,0 +1,13 @@
+# /etc/caddy/Caddyfile. Replace rigsby.example.com with your domain (an A record pointing at the
+# instance). Caddy gets and renews the Let's Encrypt certificate itself; open only 80 and 443.
+rigsby.example.com {
+	# The phone and laptops connect to wss://rigsby.example.com/ws/phone and /ws/laptop.
+	reverse_proxy /ws/* 127.0.0.1:8770
+	reverse_proxy /health 127.0.0.1:8770
+	respond 404
+}
+
+# City Explorer (re-architect.md phase 3) can share the instance on its own subdomain:
+# city.example.com {
+# 	reverse_proxy 127.0.0.1:8000
+# }
