@@ -84,6 +84,17 @@ The server keeps no memory. Each device holds `memory.md` in a git repository (`
 - `DeviceMemory` is what the orchestrator gets for a run: `for_prompt()` asks the laptop that started the run (else any online laptop) for `memory.read` before every decision, keeping the last copy only for the run; `add(note)` sends `memory.append` to that laptop, which commits it, then starts a sync. `NoMemory` when there is no device.
 - `MemorySync.announce` (the laptop's `sync.announce`) runs one coordination at a time: `sync.state` from every online laptop, then for a laptop that lacks another's head, `sync.bundle {exclude}` from the other and `sync.apply` on it (up to date, fast-forward, merged, or conflict), until all heads match. Bundles exist only in memory. A device waiting on a conflict neither gives nor receives history until the user resolves it. The phone takes part through its `/memory/*` commands; it only fast-forwards and answers `deferred` to history that diverged from it, so that pair is skipped and a laptop merges instead. The phone connecting starts a sync. An old `memory.md` on the server goes to the first device (`sync.seed`) and is deleted.
 
+## Claude Code jobs (`jobs.py`)
+
+The server stores no jobs. `JobRelay` only passes them on. `jobs.create` asks every connected laptop
+`jobs.access` (in parallel), refuses with each laptop's reason when none has Claude Code, else sends
+`job.add` to the named laptop (by name or a key-id prefix) or the least busy one, preferring the requester.
+`jobs.list` and `jobs.cancel` are gathered live from the laptops. A laptop's `job.changed` event is
+passed on to the other laptops and to the phone (`/jobs/changed`). The phone nudges with a `jobs` event;
+the server fetches `/jobs/outbox` (`create`, `cancel` or `list`) and answers with
+`/jobs/state {jobs, laptops, created?, cancelled?, error?}`. A laptop that only ran a short command, or
+runs an older Rigsby, answers `unknown_method` and is shown as not taking jobs.
+
 ## `rigsby_server/history.py`
 `list_runs`, `read_run`, `screenshot`, `memory_json`, `write_memory(text, base)` (raises `MemoryConflict`). The portal's `LocalBackend` and the server's RPC handlers use it.
 
