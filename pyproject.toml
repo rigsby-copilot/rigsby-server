@@ -1,0 +1,28 @@
+[project]
+name = "rigsby-server"
+version = "0.2.0"
+description = "Rigsby server: the agent that drives the phone (through Rigsby Operator) for connected laptops"
+requires-python = ">=3.10"
+dependencies = [
+    "rigsby-core",
+    "httpx>=0.27",
+    "websockets>=13",
+]
+
+[project.scripts]
+rigsby-server = "rigsby_server.cli:main"
+
+[dependency-groups]
+# The end-to-end tests drive a real server with the real laptop client.
+dev = ["pytest>=8", "rigsby-client"]
+
+[tool.uv.sources]
+rigsby-core = { workspace = true }
+rigsby-client = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["rigsby_server"]
