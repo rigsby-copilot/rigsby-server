@@ -7,6 +7,8 @@ The phone dials out to the server and stays connected. Each command is today's s
     phone -> server   {"id", "v", "nonce", "ct"}                (sealed JSON response)
                       {"id", "error": {"code", "message"}}      (rejected before authentication)
                       binary: u16 id_len || id || nonce || ct  (sealed binary response, e.g. a screenshot)
+                      {"type": "event", "name"}                 (a nudge with no content, e.g. "clipboard":
+                                                                 the server then asks for it with a command)
 
 Replies are matched to requests by id, each with its own timeout. With no phone connected, a
 command fails at once instead of waiting.
@@ -18,7 +20,7 @@ import json
 import struct
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from rigsby_core.connection import (OperatorError, OperatorUnreachable, open_binary_reply, open_json_reply, seal_command)
 from rigsby_core.handshake import CLOSE_REPLACED
@@ -35,6 +37,7 @@ class PhoneLink:
         self._connected_at = 0.0
         self._pending: dict[str, tuple[threading.Event, list]] = {}
         self.changed = threading.Condition()  # notified on connect and disconnect
+        self.on_event: Callable[[str], None] | None = None  # the phone's nudges (clipboard.py)
 
     # --- connection lifecycle (called by the server) ----------------------------------------------
 
@@ -78,6 +81,13 @@ class PhoneLink:
                 env = json.loads(frame)
                 request_id = str(env.get("id", ""))
             except (ValueError, AttributeError):
+                return
+            if env.get("type") == "event" and not request_id:
+                # Only an authenticated phone reaches this loop. Handled off the reader thread, since the
+                # handler sends commands whose replies this thread must read.
+                if self.on_event is not None:
+                    threading.Thread(target=self.on_event, args=(str(env.get("name", "")),), daemon=True,
+                                     name="rigsby-phone-event").start()
                 return
             reply = ("json", env)
         with self._lock:

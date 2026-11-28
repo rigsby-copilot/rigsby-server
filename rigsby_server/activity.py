@@ -42,6 +42,9 @@ PHONE_COMMANDS = {
     "/memory/bundle": "send its memory history",
     "/memory/apply": "update its copy of the memory",
     "/memory/read": "read the memory",
+    "/clipboard/set": "update its clipboard",
+    "/clipboard/outbox": "send its clipboard",
+    "/clipboard/sent": "say where its clipboard went",
 }
 
 ACTIONS = {
@@ -121,6 +124,9 @@ class Activity:
 
     def memory_synced(self, how: str) -> None:
         self.add("Server", "synced the memory between devices" + (" (merged)" if how == "merged" else ""))
+
+    def clipboard_shared(self, actor: str) -> None:
+        self.add(actor, "shared its clipboard with the other devices")
 
     def memory_conflict(self) -> None:
         self.add("Server", "found a memory conflict for the user to resolve")
