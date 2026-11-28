@@ -8,9 +8,9 @@ with each device's pairing key, so nginx, which terminates TLS, cannot read or f
 
 - Ubuntu 24.04, `t3.small` or larger (Rigsby itself is light; Claude Code needs Node).
 - Security group: inbound 80 and 443 from anywhere, 22 from your IP only.
-- A DNS A record for `rigsby.rahulbaradol.in` pointing at the instance's Elastic IP. Add it
+- A DNS A record for `server.rigsby.rahulbaradol.in` pointing at the instance's Elastic IP. Add it
   where `rahulbaradol.in`'s DNS is managed; the portfolio itself can stay wherever it is hosted.
-  Check with `dig +short rigsby.rahulbaradol.in` before asking for a certificate.
+  Check with `dig +short server.rigsby.rahulbaradol.in` before asking for a certificate.
 
 ## 2. Rigsby
 
@@ -28,16 +28,20 @@ uv sync --frozen
 curl -fsSL https://claude.ai/install.sh | bash
 ```
 
-Log in with a long-lived token from your laptop (`claude setup-token`), stored outside the repo:
+Log in either way:
 
-```bash
-sudo mkdir -p /etc/rigsby
-echo 'CLAUDE_CODE_OAUTH_TOKEN=…' | sudo tee /etc/rigsby/env >/dev/null
-sudo chown root:rigsby /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
-```
+- **Interactively:** run `claude` once as the service user and sign in. Nothing else is needed.
+- **With a token:** run `claude setup-token` on your laptop and store the token outside the repo.
+  The service reads this file if it exists:
 
-Check it as the service user: `sudo -iu rigsby env $(sudo cat /etc/rigsby/env) claude -p "say hi"`.
-Slack actions use claude.ai connectors, so use the token (not an API key) if you use Slack.
+  ```bash
+  sudo mkdir -p /etc/rigsby
+  echo 'CLAUDE_CODE_OAUTH_TOKEN=…' | sudo tee /etc/rigsby/env >/dev/null
+  sudo chown root:rigsby /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
+  ```
+
+Check it as the service user: `sudo -iu rigsby claude -p "say hi"`. Slack actions use claude.ai
+connectors, so use a claude.ai login (not an API key) if you use Slack.
 
 ## 4. Service and nginx
 
@@ -52,18 +56,17 @@ certificate files, so it cannot load before they exist). certbot's nginx plugin 
 
 ```bash
 sudo apt install -y nginx certbot python3-certbot-nginx
-sudo certbot certonly --nginx -d rigsby.rahulbaradol.in
+sudo certbot certonly --nginx -d server.rigsby.rahulbaradol.in
 ```
 
 Then install the site:
 
 ```bash
 sudo mkdir -p /var/www/certbot
-sudo cp deploy/nginx-rigsby.conf /etc/nginx/sites-available/rigsby
-sudo ln -s /etc/nginx/sites-available/rigsby /etc/nginx/sites-enabled/rigsby
+sudo cp deploy/nginx-rigsby.conf /etc/nginx/conf.d/rigsby.conf
 sudo rm -f /etc/nginx/sites-enabled/default           # optional: nothing else on this instance
 sudo nginx -t && sudo systemctl reload nginx
-curl https://rigsby.rahulbaradol.in/health
+curl https://server.rigsby.rahulbaradol.in/health
 sudo certbot renew --dry-run                           # renewal works with the site in place
 ```
 
@@ -77,8 +80,8 @@ uv run rigsby-server pair phone --import pairing.json   # copy ~/.config/rigsby/
 uv run rigsby-server pair laptop                        # prints a code
 ```
 
-- On the phone: Rigsby Operator → **Server URL** → `https://rigsby.rahulbaradol.in`, then **Start operator**.
-- On the laptop: `rigsby connect https://rigsby.rahulbaradol.in` and enter the code.
+- On the phone: Rigsby Operator → **Server URL** → `https://server.rigsby.rahulbaradol.in`, then **Start operator**.
+- On the laptop: `rigsby connect https://server.rigsby.rahulbaradol.in` and enter the code.
 - `rigsby status` shows the phone connected.
 
 ## 6. Connectors and memory
