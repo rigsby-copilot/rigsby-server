@@ -148,3 +148,21 @@ def test_running_jobs_are_listed_first(two, tmp_path):
     with office_jobs._lock:
         office_jobs._jobs[b["id"]].status = RUNNING
     assert [j["id"] for j in mine.request("jobs.list", {}, timeout=30)["jobs"]] == [b["id"], a["id"]]
+
+
+def test_the_cli_hands_out_lists_and_cancels(two, tmp_path, monkeypatch, capsys):
+    from rigsby_client import cli
+
+    server, mine, my_jobs, office, office_jobs = two
+    monkeypatch.setattr(cli, "_link", lambda: laptop(server))
+    assert cli.main(["job", "tidy", "the", "imports", "--laptop", "office mac", "--dir", str(tmp_path), "--at", "in 2h"]) == 0
+    out = capsys.readouterr().out
+    assert "is on office mac" in out
+    job_id = office_jobs.list()[0].id
+    assert cli.main(["jobs"]) == 0
+    out = capsys.readouterr().out
+    assert "office mac: takes jobs" in out and "test laptop: no jobs: Claude Code is not installed" in out and job_id in out
+    assert cli.main(["jobs", "show", job_id[:4]]) == 0 and "tidy the imports" in capsys.readouterr().out
+    assert cli.main(["jobs", "cancel", job_id]) == 0 and "cancelled" in capsys.readouterr().out
+    assert cli.main(["job", "x", "--laptop", "test laptop"]) == 1   # a clean message, not a traceback
+    assert "can't take jobs" in capsys.readouterr().out
