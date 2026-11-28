@@ -98,9 +98,11 @@ Devices sign in with a 6-digit code emailed from `no-reply@rigsby.rahulbaradol.i
 
 ## 6. Sign in the phone and the laptop
 
-- Phone: Rigsby Operator → **Server URL** → `https://server.rigsby.rahulbaradol.in` → **Sign in with
-  email** → the code from the email → **Start operator**.
-- Laptop: `rigsby connect https://server.rigsby.rahulbaradol.in`, your email, then the code.
+The clients have this server's URL built in (`RIGSBY_SERVER_URL`, default
+`https://server.rigsby.rahulbaradol.in`), so neither asks for it.
+
+- Phone: Rigsby Operator → **Start Rigsby** → your email → the code from the email.
+- Laptop: `rigsby setup` (your email, then the code), then `rigsby start`.
 - `rigsby status` shows the phone connected; `rigsby-server devices` lists both, with the email.
 
 Devices paired with the older pairing codes keep working.

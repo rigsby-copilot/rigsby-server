@@ -134,7 +134,10 @@ class RigsbyServer:
                 threading.Thread(target=self._sync_when_phone_connects, daemon=True, name="rigsby-memory-sync").start()
                 self.phone.serve(ws, key, hello)
             else:
-                peer = Peer(ws, key, challenge, sending="down", receiving="up", handlers=self._laptop_handlers(key_id))
+                this: list[Peer] = []  # the connection, for the handlers (a run's questions go back to it)
+                peer = Peer(ws, key, challenge, sending="down", receiving="up",
+                            handlers=self._laptop_handlers(key_id, lambda: this[0] if this else None))
+                this.append(peer)
                 self.laptops.attach(key_id, peer)
                 try:
                     peer.run()
@@ -169,8 +172,8 @@ class RigsbyServer:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def _laptop_handlers(self, key_id: str) -> dict[str, Any]:
-        handlers = self._laptop_methods(key_id)
+    def _laptop_handlers(self, key_id: str, connection=lambda: None) -> dict[str, Any]:
+        handlers = self._laptop_methods(key_id, connection)
 
         def logged(method: str, handler):
             def run(p: dict[str, Any]):
@@ -180,10 +183,10 @@ class RigsbyServer:
 
         return {method: logged(method, handler) for method, handler in handlers.items()}
 
-    def _laptop_methods(self, key_id: str) -> dict[str, Any]:
+    def _laptop_methods(self, key_id: str, connection=lambda: None) -> dict[str, Any]:
         return {
             "status": lambda p: self.status(),
-            "run.start": lambda p: self.runs.start(p, key_id),
+            "run.start": lambda p: self.runs.start(p, key_id, connection()),
             "run.cancel": lambda p: self.runs.cancel(str(p.get("run_id", ""))),
             "run.status": lambda p: self.runs.status(str(p.get("run_id", ""))),
             "phone.call": self._phone_call,

@@ -22,16 +22,23 @@ ANSWER_TIMEOUT = 300.0
 
 
 class Laptops:
+    """A laptop may hold several connections at once (its background process plus a short `rigsby status`
+    or `rigsby run`); each is a Peer. Requests to a laptop go to its longest-lived connection."""
+
+    MAX_PER_LAPTOP = 8
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._peers: dict[str, Peer] = {}  # key_id -> peer
+        self._peers: dict[str, list[Peer]] = {}  # key_id -> its connections, oldest first
         self.changed = threading.Condition()
 
     def attach(self, key_id: str, peer: Peer) -> None:
         with self._lock:
-            old = self._peers.get(key_id)
-            self._peers[key_id] = peer
-        if old is not None and old is not peer:
+            peers = self._peers.setdefault(key_id, [])
+            peers.append(peer)
+            extra = peers[: max(0, len(peers) - self.MAX_PER_LAPTOP)]
+            del peers[: len(extra)]
+        for old in extra:
             try:
                 old.ws.close(CLOSE_REPLACED, "replaced by a newer connection")
             except Exception:  # noqa: BLE001
@@ -42,47 +49,59 @@ class Laptops:
 
     def detach(self, key_id: str, peer: Peer) -> None:
         with self._lock:
-            if self._peers.get(key_id) is peer:
-                del self._peers[key_id]
+            peers = self._peers.get(key_id, [])
+            if peer in peers:
+                peers.remove(peer)
+            if not peers:
+                self._peers.pop(key_id, None)
         with self.changed:
             self.changed.notify_all()
 
+    def _of(self, key_id: str) -> list[Peer]:
+        with self._lock:
+            return [p for p in self._peers.get(key_id, []) if not p.closed.is_set()]
+
     def request(self, key_id: str, method: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
         """A request to one laptop. Raises ChannelClosed if it is not connected, RemoteError, TimeoutError."""
-        with self._lock:
-            peer = self._peers.get(key_id)
-        if peer is None:
-            raise ChannelClosed(f"laptop {key_id} is not connected")
-        return peer.request(method, params or {}, timeout=timeout)
+        for peer in self._of(key_id):
+            try:
+                return peer.request(method, params or {}, timeout=timeout)
+            except ChannelClosed:
+                continue  # that connection just ended (a short command): try the laptop's next one
+        raise ChannelClosed(f"laptop {key_id} is not connected")
 
     def connected(self) -> list[str]:
         with self._lock:
-            return list(self._peers)
+            return [k for k, peers in self._peers.items() if peers]
 
     def broadcast(self, name: str, params: dict[str, Any]) -> None:
         with self._lock:
-            peers = list(self._peers.values())
+            peers = [p for ps in self._peers.values() for p in ps]
         for peer in peers:
             try:
                 peer.notify(name, params)
             except ChannelClosed:
                 pass
 
-    def _peer_for(self, prefer: str | None) -> Peer | None:
+    def _peer_for(self, prefer: str | None, prefer_peer: Peer | None = None) -> Peer | None:
+        """The connection that started the run, else that laptop's newest, else any laptop's."""
+        if prefer_peer is not None and not prefer_peer.closed.is_set():
+            return prefer_peer
+        if prefer and (mine := self._of(prefer)):
+            return mine[-1]
         with self._lock:
-            if prefer and prefer in self._peers:
-                return self._peers[prefer]
-            return next(iter(self._peers.values()), None)
+            alive = [p for ps in self._peers.values() for p in ps if not p.closed.is_set()]
+        return alive[-1] if alive else None
 
     def ask(self, prefer: str | None, method: str, params: dict[str, Any], timeout: float,
-            cancel: threading.Event) -> Any | None:
+            cancel: threading.Event, prefer_peer: Peer | None = None) -> Any | None:
         """Ask a laptop and wait for the answer; None on timeout, cancel, or no laptop in time."""
         deadline = time.monotonic() + timeout
         while not cancel.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            peer = self._peer_for(prefer)
+            peer = self._peer_for(prefer, prefer_peer)
             if peer is None:
                 with self.changed:
                     self.changed.wait(min(1.0, remaining))
@@ -100,7 +119,8 @@ class RemoteUI:
     """The orchestrator's UserInterface, shown on the laptop(s)."""
 
     def __init__(self, laptops: Laptops, run_id: str, origin: str | None, cancel: threading.Event,
-                 activity=None):
+                 activity=None, origin_peer: Peer | None = None):
+        self.origin_peer = origin_peer  # the connection that started the run gets its questions
         self.laptops = laptops
         self.activity = activity  # the public, redacted log (activity.py): kinds of events only
         self.run_id = run_id
@@ -124,7 +144,7 @@ class RemoteUI:
             self.activity.approval_asked()
         answer = self.laptops.ask(self.origin, "ui.confirm",
                                   {"run_id": self.run_id, "action": action, "reasons": reasons},
-                                  APPROVAL_TIMEOUT, self.cancel)
+                                  APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
         approved = bool(answer and answer.get("approved"))
         if self.activity is not None:
             self.activity.approval_answered(approved)
@@ -134,7 +154,7 @@ class RemoteUI:
         if self.activity is not None:
             self.activity.question_asked()
         answer = self.laptops.ask(self.origin, "ui.ask", {"run_id": self.run_id, "question": question},
-                                  ANSWER_TIMEOUT, self.cancel)
+                                  ANSWER_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
         text = str((answer or {}).get("answer", ""))
         if self.activity is not None:
             self.activity.question_answered(bool(text))

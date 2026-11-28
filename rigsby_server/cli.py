@@ -31,7 +31,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if devices.phone() is None:
         print("No phone signed in yet: in Rigsby Operator, Sign in with email")
     if not any(d.role == "laptop" for d in devices.load()):
-        print("No laptop signed in yet: on the laptop, rigsby connect <this server's URL>")
+        print("No laptop signed in yet: on the laptop, rigsby setup")
     server = RigsbyServer(args.host, args.port, model=args.model, max_steps=args.max_steps)
     print(f"Rigsby server listening on ws://{args.host}:{args.port} (phone: /ws/phone, laptops: /ws/laptop)")
     try:

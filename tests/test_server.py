@@ -227,6 +227,23 @@ def test_a_run_started_on_the_laptop_asks_the_laptop(home):
     server.stop()
 
 
+def test_a_laptop_can_hold_several_connections(home):
+    """`rigsby start` keeps one open; `rigsby status` or `rigsby run` opens another with the same key.
+    Neither knocks the other off, and a run's questions go to the connection that started it."""
+    server = start_server(make_orchestrator=lambda phone, ui, cancel, **kw: PlumbingOrchestrator(ui, cancel))
+    background = laptop(server)
+    background.fallback_ui = ScriptedUI(approve=False, answer="from the background")
+    command = laptop(server)
+    ui = ScriptedUI(approve=True, answer="work")
+    task = remote_run(command, "message Ravi", ui)
+    assert task.summary == "approved=True answer=work" and ui.confirms
+    assert background.connected and command.connected
+    command.close()
+    assert wait_for(lambda: len(server.laptops._of(crypto.key_id(LAPTOP_KEY))) == 1)
+    assert background.connected and background.request("status")["laptops"] == [crypto.key_id(LAPTOP_KEY)]
+    server.stop()
+
+
 def test_one_run_at_a_time(home):
     gate = threading.Event()
 
