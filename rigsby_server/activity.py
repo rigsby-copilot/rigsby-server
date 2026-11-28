@@ -153,17 +153,17 @@ class Activity:
     def decision(self, action_type: str) -> None:
         self.add("Claude", f"chose the next step: {ACTIONS.get(action_type, 'act')}")
 
-    def approval_asked(self) -> None:
-        self.add("Rigsby", "asked the laptop for approval")
+    def approval_asked(self, device: str = "laptop") -> None:
+        self.add("Rigsby", f"asked the {device} for approval")
 
-    def approval_answered(self, approved: bool) -> None:
-        self.add("Laptop", "approved" if approved else "declined, or did not answer")
+    def approval_answered(self, approved: bool, device: str = "laptop") -> None:
+        self.add(device.capitalize(), "approved" if approved else "declined, or did not answer")
 
-    def question_asked(self) -> None:
-        self.add("Rigsby", "asked the laptop a question")
+    def question_asked(self, device: str = "laptop") -> None:
+        self.add("Rigsby", f"asked the {device} a question")
 
-    def question_answered(self, answered: bool) -> None:
-        self.add("Laptop", "answered" if answered else "did not answer")
+    def question_answered(self, answered: bool, device: str = "laptop") -> None:
+        self.add(device.capitalize(), "answered" if answered else "did not answer")
 
     def run_started(self) -> None:
         self.add("Rigsby", "started working on a request, using Claude")

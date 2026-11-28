@@ -129,7 +129,9 @@ class RemoteUI:
     """The orchestrator's UserInterface, shown on the laptop(s)."""
 
     def __init__(self, laptops: Laptops, run_id: str, origin: str | None, cancel: threading.Event,
-                 activity=None, origin_peer: Peer | None = None):
+                 activity=None, origin_peer: Peer | None = None, phone_asker=None):
+        # A run started on the phone asks there (phone_voice.PhoneAsker), else on a laptop.
+        self.phone_asker = phone_asker
         self.origin_peer = origin_peer  # the connection that started the run gets its questions
         self.laptops = laptops
         self.activity = activity  # the public, redacted log (activity.py): kinds of events only
@@ -149,23 +151,34 @@ class RemoteUI:
     def result(self, step: Step) -> None:
         self.laptops.broadcast("ui.result", {"run_id": self.run_id, "step": step.to_json()})
 
+    def _on_phone(self) -> bool:
+        return self.phone_asker is not None and self.phone_asker.available
+
     def confirm(self, action: str, reasons: list[str]) -> bool:
+        device = "phone" if self._on_phone() else "laptop"
         if self.activity is not None:
-            self.activity.approval_asked()
-        answer = self.laptops.ask(self.origin, "ui.confirm",
-                                  {"run_id": self.run_id, "action": action, "reasons": reasons},
-                                  APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
+            self.activity.approval_asked(device)
+        if device == "phone":
+            answer = self.phone_asker.ask("approval", action, reasons, APPROVAL_TIMEOUT, self.cancel)
+        else:
+            answer = self.laptops.ask(self.origin, "ui.confirm",
+                                      {"run_id": self.run_id, "action": action, "reasons": reasons},
+                                      APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
         approved = bool(answer and answer.get("approved"))
         if self.activity is not None:
-            self.activity.approval_answered(approved)
+            self.activity.approval_answered(approved, device)
         return approved
 
     def ask(self, question: str) -> str:
+        device = "phone" if self._on_phone() else "laptop"
         if self.activity is not None:
-            self.activity.question_asked()
-        answer = self.laptops.ask(self.origin, "ui.ask", {"run_id": self.run_id, "question": question},
-                                  ANSWER_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
+            self.activity.question_asked(device)
+        if device == "phone":
+            answer = self.phone_asker.ask("question", question, [], ANSWER_TIMEOUT, self.cancel)
+        else:
+            answer = self.laptops.ask(self.origin, "ui.ask", {"run_id": self.run_id, "question": question},
+                                      ANSWER_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
         text = str((answer or {}).get("answer", ""))
         if self.activity is not None:
-            self.activity.question_answered(bool(text))
+            self.activity.question_answered(bool(text), device)
         return text

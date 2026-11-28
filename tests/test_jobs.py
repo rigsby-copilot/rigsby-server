@@ -3,6 +3,7 @@ runners are not started, so jobs stay queued unless a test says otherwise) and a
 server stores nothing: everything here comes from the laptops."""
 
 import json
+import threading
 
 import pytest
 
@@ -43,7 +44,15 @@ class Phone(FakeOperator):
         self.states: list[dict] = []
         self.voice: list[tuple[str, dict]] = []
         self.spoken = spoken
+        self.asked: list[dict] = []
+        self.cleared: list[str] = []
+        self.reply = None      # what the user types or taps when asked
+        self.outbox: dict = {}
         super().__init__(url(server), handler=self.handle)
+
+    def _answer(self, ask_id):
+        self.outbox = {"id": ask_id, **self.reply}
+        self.ws.send(json.dumps({"type": "event", "name": "answer"}))
 
     def handle(self, path, body):
         if path == "/jobs/changed":
@@ -52,6 +61,14 @@ class Phone(FakeOperator):
             self.states.append(body)
         elif path == "/voice/outbox":
             return "json", {"text": self.spoken}
+        elif path == "/ui/ask":
+            self.asked.append(body)
+            if self.reply is not None:   # the user answers in the notification a moment later
+                threading.Thread(target=self._answer, args=(body["id"],), daemon=True).start()
+        elif path == "/ui/answer":
+            return "json", self.outbox
+        elif path == "/ui/ask_done":
+            self.cleared.append(body["id"])
         elif path.startswith("/voice/"):
             self.voice.append((path, {k: v for k, v in body.items() if k != "request_id"}))
         return "json", {}
@@ -292,3 +309,72 @@ def test_the_phone_sees_the_jobs_on_every_laptop(two, tmp_path):
     state = phone.states[0]
     assert [(j["id"], j["laptop_name"]) for j in state["jobs"]] == [(job["id"], "office mac")]
     assert {lap["name"] for lap in state["laptops"]} == {"office mac", "test laptop"}
+
+
+
+# --- questions in a run started on the phone are asked on the phone -------------------------------------
+
+def phone_run(server_kwargs_holder):
+    from rigsby_core.models.task import Task, TaskStatus
+
+    class Agent:
+        def __init__(self, ui):
+            self.ui = ui
+
+        def run(self, objective, **kw):
+            folder = self.ui.ask("Where is the rigsby project?")
+            approved = self.ui.confirm("Hand the job to office mac", ["edits files"])
+            task = Task(objective=objective, max_steps=1)
+            task.finish(TaskStatus.COMPLETED, f"folder={folder} approved={approved}")
+            return task
+
+    return lambda phone, ui, cancel, **kw: Agent(ui)
+
+
+def test_a_run_started_on_the_phone_asks_on_the_phone(home):  # noqa: F811
+    server = start_server(make_orchestrator=phone_run(None))
+    phone = Phone(server, spoken="fix the login bug in rigsby")
+    phone.reply = {"answer": "~/Documents/projects/rigsby", "approved": True}
+    assert wait_for(lambda: server.phone.connected)
+    phone.say()
+    assert wait_for(lambda: any(p == "/voice/finished" for p, _ in phone.voice), timeout=10)
+    finished = dict(phone.voice)["/voice/finished"]
+    assert finished["summary"] == "folder=~/Documents/projects/rigsby approved=True"
+    assert [(a["kind"], a["text"]) for a in phone.asked] == [
+        ("question", "Where is the rigsby project?"), ("approval", "Hand the job to office mac")]
+    assert phone.asked[1]["reasons"] == ["edits files"]
+    log = json.dumps(server.activity.since(0))
+    assert "asked the phone a question" in log and "Phone" in log and "rigsby project" not in log
+    server.stop()
+
+
+def test_an_unanswered_question_is_taken_off_the_phone(home, monkeypatch):  # noqa: F811
+    from rigsby_server import laptops as laptops_module
+
+    monkeypatch.setattr(laptops_module, "ANSWER_TIMEOUT", 0.5)
+    monkeypatch.setattr(laptops_module, "APPROVAL_TIMEOUT", 0.5)
+    server = start_server(make_orchestrator=phone_run(None))
+    phone = Phone(server, spoken="fix it")   # the user never answers
+    assert wait_for(lambda: server.phone.connected)
+    phone.say()
+    assert wait_for(lambda: any(p == "/voice/finished" for p, _ in phone.voice), timeout=10)
+    assert dict(phone.voice)["/voice/finished"]["summary"] == "folder= approved=False"
+    assert wait_for(lambda: len(phone.cleared) == 2) and phone.cleared == [a["id"] for a in phone.asked]
+    server.stop()
+
+
+def test_a_laptop_run_still_asks_the_laptop(home):  # noqa: F811
+    from rigsby_server.laptops import RemoteUI
+    from rigsby_server.phone_voice import PhoneAsker
+
+    server = start_server()
+    phone = Phone(server)
+    assert wait_for(lambda: server.phone.connected)
+    ui = RemoteUI(server.laptops, "r1", "some-laptop", threading.Event(), phone_asker=None)
+    assert ui._on_phone() is False
+    ui = RemoteUI(server.laptops, "r1", "phone", threading.Event(), phone_asker=PhoneAsker(server.phone))
+    assert ui._on_phone() is True
+    phone.ws.close()
+    assert wait_for(lambda: not server.phone.connected)
+    assert ui._on_phone() is False      # phone offline: the laptops get it
+    server.stop()
