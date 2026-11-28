@@ -1,27 +1,31 @@
-# systemd unit for the Rigsby server. Install as /etc/systemd/system/rigsby-server.service.
-# Runs as the `rigsby` user, listening on 127.0.0.1:8770 only; nginx terminates TLS in front of it (deploy/nginx-rigsby.conf).
+# systemd unit for the Rigsby server. `python3 install.py server` fills in the @...@ placeholders and
+# installs it as /etc/systemd/system/rigsby-server.service. By hand: replace them (e.g. @USER@ = ubuntu,
+# @HOME@ = /home/ubuntu, @RIGSBY_SERVER@ = /home/ubuntu/.local/bin/rigsby-server) and copy it there.
+#
+# Runs `rigsby-server` (an editable uv tool install of this checkout) as the user who installed it,
+# listening on 127.0.0.1:8770 only; nginx terminates TLS in front of it (deploy/nginx-rigsby.conf).
 [Unit]
 Description=Rigsby server (agent for Rigsby Operator and laptop clients)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=rigsby
-Group=rigsby
-WorkingDirectory=/home/rigsby/rigsby/laptop
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@HOME@
 # Optional (the leading "-"): CLAUDE_CODE_OAUTH_TOKEN=... from `claude setup-token`, mode 640.
 # Without it, Claude Code uses the service user's own login (`claude` run once as that user).
 EnvironmentFile=-/etc/rigsby/env
-Environment=PATH=/home/rigsby/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/rigsby/.local/bin/uv run --frozen rigsby-server serve --host 127.0.0.1 --port 8770
+Environment=PATH=@PATH_DIR@:@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@RIGSBY_SERVER@ serve --host 127.0.0.1 --port 8770
 Restart=always
 RestartSec=3
 
-# Hardening: Rigsby only needs its own home (config, runs, Claude Code) and the network.
+# Hardening: Rigsby only needs its own home (config, runs, Claude Code, this checkout) and the network.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/rigsby
+ReadWritePaths=@HOME@
 PrivateTmp=true
 
 [Install]

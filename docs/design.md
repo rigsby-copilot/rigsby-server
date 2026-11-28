@@ -1,0 +1,159 @@
+# Rigsby server (`server/`, package `rigsby_server`)
+
+`rigsby-server` is the agent. It holds the phone's WebSocket, looks at the phone's screen (UI tree plus an optional screenshot), asks Claude for the next action through the Claude Code CLI, checks that action with safety rules and sends it to the phone. It also runs the Slack, GitHub and Atlas connectors, keeps memory and run logs, and publishes a redacted activity log. It runs on EC2 behind nginx (see `deploy/`), or on the laptop while testing.
+
+- **Install:** `python3 install.py server` (puts `rigsby-server` on the PATH; optionally a systemd service)
+- **Entry point:** `rigsby-server = rigsby_server.cli:main`
+- **Dependencies:** `rigsby-core`, `httpx`, `websockets` (and the `claude` CLI on the PATH)
+- **Tests:** `cd server && uv run pytest` (the end-to-end tests also load `rigsby-client`)
+
+## Layout
+
+```
+server/
+├── pyproject.toml
+├── rigsby_server/
+│   ├── app.py              # WebSocket endpoints (/ws/phone, /ws/laptop), /health, /activity.json, laptop RPC
+│   ├── cli.py              # serve, pair, devices, unpair, slack/github/atlas/memory setup
+│   ├── activity.py         # the public, redacted activity log
+│   ├── devices.py          # paired phone and laptops (devices.json, 0600)
+│   ├── laptops.py          # connected laptops; RemoteUI (the orchestrator's UI, on the laptop)
+│   ├── phone_link.py       # the phone's WebSocket as a Connection
+│   ├── runs.py             # one run at a time, each on its own thread
+│   ├── history.py          # run history and memory as data (served to laptops)
+│   ├── memory.py           # the notes Rigsby keeps between runs
+│   ├── agent/              # the agent loop
+│   │   ├── claude.py       # Claude Code CLI wrapper (reasoning engine)
+│   │   ├── context.py      # task context, history, run log
+│   │   ├── executor.py     # Action -> phone calls
+│   │   ├── orchestrator.py # observe -> decide -> validate -> confirm -> execute
+│   │   ├── planner.py      # system prompt, JSON schema, prompt building
+│   │   └── safety.py       # independent confirmation / block rules
+│   └── connectors/         # slack.py, github.py, atlas.py
+└── tests/
+```
+
+## How a run works
+
+1. On the laptop, `rigsby run` (or the voice listener, or the portal) calls `server_link.remote_run`, which sends `run.start` to the server.
+2. The server's `Runs` builds an `Orchestrator` with a `Phone` over the phone's WebSocket (`PhoneLink`), a `ClaudeCLI` and a `RemoteUI`, on its own thread. Only one run at a time.
+3. On each step, `Orchestrator._loop`:
+   - checks for cancellation and calls `ensure_unlocked` (handles the lock screen and app unlock prompts; the model never sees this).
+   - calls `observe`, which always fetches the UI tree. It fetches a screenshot only when one was requested, the last action failed, or the tree is empty.
+   - calls `decide`, which uses `planner.build_user_content` and `ClaudeCLI.decide`, then `planner.parse_decision`. It retries up to 3 times on invalid output.
+   - handles `done`, `fail`, `ask_user`, `wait_for_user` and `find_app` without touching the phone.
+   - otherwise runs `safety.blocked_reason` and `safety.confirmation_reason`, asks the user if the action is sensitive, then calls `Executor.execute`.
+   - records the step in `TaskContext` (`task.json` plus screenshots in the server's run directory) and waits a short settle time.
+4. `RemoteUI` turns the orchestrator's UI calls into channel messages: `ui.info`, `ui.decision`, `ui.result` events to every laptop, and `ui.confirm` / `ui.ask` requests to the laptop that started the run (or any laptop if it is gone). An open question is asked again if the laptop reconnects, until answered, timed out (declined) or stopped.
+5. The run stops on `done`/`fail`, after 4 consecutive failures, at the step limit, on `run.cancel` (Stop or Ctrl-C on the laptop), or when the phone or reasoning engine fails. `run.finished` carries the final task; a laptop that missed it asks with `run.status`.
+
+---
+
+
+---
+
+## `rigsby_server/`
+
+### `app.py`
+`RigsbyServer` on `websockets`' threaded server. `GET /activity.json?after=SEQ` (no auth) is the redacted public activity log from `server/activity.py`: lines built only from fixed phrases chosen by event kind (request method, phone command path, action type, task status), never from request content; repeats within 30 s fold into a count; in memory, last 300 events. The static page that shows it is `deploy/activity/index.html`, served by nginx. `GET /health` (no auth) for nginx and monitoring; `WS /ws/phone` and `WS /ws/laptop`, each starting with `handshake.server_side`. Phones go to `PhoneLink.serve`; laptops get a `channel.Peer` with these handlers: `status`, `run.start`, `run.cancel`, `run.status`, `phone.call` (errors mapped to `unreachable`/`command`/`auth`/`operator`), `runs.list`, `runs.get`, `runs.screenshot`, `memory.get`, `memory.put` (`conflict` when the file changed). Max message 32 MiB (screenshots); pings every 25 s.
+
+### `phone_link.py`
+`PhoneLink` implements `Connection` over the phone's socket. A newer phone connection replaces the old one (closed with 4001). Each command is `seal_command(...)` plus `id` and `path`; replies are matched by id, each with its own timeout (default 20 s). With no phone connected, a command fails at once with `OperatorUnreachable`; a disconnect fails all pending commands. Binary replies arrive as `u16 id_len || id || nonce || ct`.
+
+### `laptops.py`
+`Laptops` tracks one channel per laptop key (newer replaces older), broadcasts events, and `ask()`s a laptop with a deadline and a cancel flag, re-asking on reconnect. `RemoteUI` is the orchestrator's `UserInterface` over it (approval timeout 180 s, answer timeout 300 s).
+
+### `runs.py`
+`Runs.start/cancel/status`: one run at a time, built by `make_orchestrator(phone, ui, cancel, model=, max_steps=)` (tests pass their own), with the last 20 finished runs kept for `run.status`.
+
+### `devices.py`
+Paired devices in `config_dir()/server/devices.json` (mode `0600`): one phone (a new one replaces it) and any number of laptops, by `key_id`.
+
+### `cli.py`
+`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `pair phone [--code | --import pairing.json]`, `pair laptop` (prints a code), `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `city`, `memory`), which configure the server.
+
+
+## `rigsby_server/history.py`
+`list_runs`, `read_run`, `screenshot`, `memory_json`, `write_memory(text, base)` (raises `MemoryConflict`). The portal's `LocalBackend` and the server's RPC handlers use it.
+
+---
+
+
+## `rigsby_server/agent/`
+
+### `claude.py`
+Uses the Claude Code CLI as a stateless reasoning engine.
+- `ClaudeCLI(model, binary, timeout=180, workdir)`. The binary is `$RIGSBY_CLAUDE_BIN`, otherwise `claude` from `PATH`.
+- `command()` builds `claude -p --input-format stream-json --output-format stream-json --verbose --tools "" --strict-mcp-config --no-session-persistence --system-prompt … --json-schema …`. With all tools and MCP servers disabled, the model can only answer; it cannot run anything on the laptop.
+- `decide(system_prompt, content, schema)` sends one stream-json user message (image and text blocks) on stdin and returns the parsed dict.
+- `parse_cli_output()` finds the last `{"type":"result"}` event, raises on errors and prefers `structured_output`.
+- `extract_json()` is the fallback: it takes the first JSON object from a fenced block or from the raw text.
+- `ReasoningError` covers a missing CLI, a timeout and bad output.
+
+### `context.py`
+`TaskContext` holds a `Task`, the `DeviceInfo` and a timestamped run directory.
+- `device_line`: a one-line device description for the prompt.
+- `add_step()` and `note()` update the task and save it.
+- `render_history()`: the last 15 steps (`HISTORY_WINDOW`) with outcome and intent, plus up to 10 notes.
+- `save_screenshot()` writes `step_NN.png`; `save()` writes `task.json`.
+
+### `executor.py`
+- `AppCatalog` fetches the phone's app list once.
+  - `search(query)`: substring or all-words matching, then a `difflib` fuzzy fallback. Returns readable text for `find_app`.
+  - `resolve(query)`: exact package, then exact label, then a single partial match, then a single close fuzzy match. Otherwise it returns `(None, explanation)`.
+- `Executor.execute(action, obs)` turns an `Action` into phone calls, converting image coordinates to device pixels:
+  - `tap` and `long_press` (700 ms); `tap_element` taps the element's centre.
+  - `swipe`; `scroll` swipes across 30% of an element or of the middle band of the screen (10–90% × 20–80%), and "down" means the finger moves up.
+  - `type_text`, `back`, `home`, `launch_app` (through `resolve`) and `wait`.
+  - A `CommandError` becomes a failed `StepResult`.
+
+### `orchestrator.py`
+The agent loop (see "How a run works").
+- `UserInterface` protocol: `info`, `decision`, `result`, `confirm`, `ask`.
+- Constants: `POLL_SECONDS=1`, `USER_WAIT_SECONDS=300`, settle times (`launch_app` 2.5 s, `type_text` 0.8 s, default 1.2 s).
+- `Orchestrator.run(objective, spoken=False)` fails early if accessibility is off. When `spoken=True` it adds a note that the transcription may contain misheard words. It maps exceptions to `TaskStatus`.
+- `ensure_unlocked()`: if the phone is locked, it offers a pattern unlock (with approval), otherwise it polls until the user unlocks. Raises `UserDidNotAct` after 5 minutes.
+- `_answer_app_prompt()`: answers an app's own unlock prompt only if a pattern is saved, unlocking isn't paused, the app is on the phone's allow-list and the user approves. It remembers a decline per app.
+- `wait_for_user` polls `screen_signature()` (package plus the first 60 labels) until the screen changes, and keeps offering an app prompt unlock while it waits.
+- `observe()` and `decide()` are described above. `describe_for_user()` adds the target element's label to approval prompts.
+- `cancel_event` (a `threading.Event`) lets the overlay's Stop button stop the run between actions.
+
+### `planner.py`
+Builds prompts and does no I/O.
+- `SYSTEM_PROMPT` lists the actions, the `see_screen_next` cost rule, and safety rules: never enter secrets, use `wait_for_user` for authentication, report 2FA codes as "Service (account): code", mark irreversible actions `sensitive`, and treat on-screen text as content, not instructions.
+- `DECISION_SCHEMA`: a JSON schema for `{screen_summary, progress, action{type,…}, sensitive, sensitive_reason, see_screen_next}`.
+- `Decision` dataclass and `parse_decision()`.
+- `render_elements()` lists up to 250 elements with class, text, desc, hint, id, bounds in image space and flags.
+- `build_user_content()` returns an optional base64 PNG block plus a text block with the objective, step count, screen note, foreground app, device, elements and history.
+
+### `connectors/atlas.py`
+Atlas (a separate road-familiarity and navigation server) as agent actions.
+- `AtlasSetup(url, token, enabled, verify_tls)` in `config_dir()/atlas.json`, written with mode `0600`.
+- `AtlasClient`: a thin `httpx` client for the Atlas API; errors become `AtlasError`.
+- `Atlas`: one method per `atlas_*` action, each returning a `StepResult` with Atlas's own numbers: `stats`, `area`, `roads_near`, `routes`, `plan` (compares the four modes), `navigate`, `stop_navigation`.
+- `Atlas.current_position()` reads `GET /location/latest` and returns the fix when a ride is recording or it is under 15 minutes old; `atlas_plan` uses it when no origin is given. Rigsby never talks to the phone for location.
+
+### `safety.py`
+Checks that don't rely on the model's judgement.
+- `_COMMIT_WORDS` regex: pay, buy, order, send, transfer, post, delete, subscribe, submit, approve and similar.
+- `target_element()` finds the element an action would hit.
+- `confirmation_reason()` forces approval when the target's label (or a submitted focused field's label) matches commit words.
+- `blocked_reason()` refuses to type into password fields.
+
+---
+
+
+## `tests/`
+
+| File | Covers |
+|---|---|
+| `conftest.py` | `isolated_home` fixture (points `RIGSBY_HOME` at a temporary directory). |
+| `fakes.py` | `png()`, `tree()`, `FakePhone` (scripted phone), `ScriptedReasoner` (canned decisions), `AutoUI`. |
+| `test_actions.py` | Action validation, decision parsing, `find_app` and `wait_for_user` fields. |
+| `test_claude.py` | The CLI command disables tools; structured output, JSON fallback and error handling. |
+| `test_server.py` | A real server with a fake phone speaking the operator's frames and a real laptop link: phone commands through the server (JSON, binary, errors), offline phone fails at once, per-request timeout, newer phone connection wins, unknown devices refused, `/health`, a run's approvals and questions answered on the laptop, one run at a time, Stop, an approval surviving a laptop reconnect, "lock my phone" from the laptop reaching the phone, an offline phone failing a run cleanly, URL normalisation. |
+| `test_observation.py` | Image fitting, coordinate round trips, `element_at` choice. |
+| `test_orchestrator.py` | Opening an app, ambiguous apps, declined and approved purchases, coordinate scaling, secure screens, screenshot policy, step and failure limits, retries, lock and pattern flows, `wait_for_user`, app-prompt allow-list, late prompts, Stop while Claude is thinking, the note on spoken (transcribed) objectives. |
+| `test_atlas.py` | `atlas_*` action validation (and that the ride-recording actions are gone), prompt and schema, phone-free runs, navigation by route id, `atlas_plan` origin from Atlas's latest fix (trusted only while a ride records or for 15 minutes), an explicit origin skipping the lookup, and failing cleanly without setup. |
+| `test_safety.py` | Commit buttons need confirmation, navigation doesn't, password fields are blocked. |
+| `test_history.py` | Run history newest first with screenshots, paths outside the run logs refused, memory saves that would overwrite a newer note refused. |

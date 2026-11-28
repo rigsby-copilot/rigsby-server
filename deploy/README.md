@@ -12,44 +12,40 @@ with each device's pairing key, so nginx, which terminates TLS, cannot read or f
   where `rahulbaradol.in`'s DNS is managed; the portfolio itself can stay wherever it is hosted.
   Check with `dig +short server.rigsby.rahulbaradol.in` before asking for a certificate.
 
-## 2. Rigsby
+## 2. Claude Code
 
-```bash
-sudo useradd --create-home --shell /bin/bash rigsby
-sudo -iu rigsby
-curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/Rahul-Baradol/rigsby.git && cd rigsby/laptop
-uv sync --frozen
-```
-
-## 3. Claude Code (as the `rigsby` user)
+As the user the server will run as (e.g. `ubuntu`):
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
+claude                                   # sign in once, then exit
 ```
 
-Log in either way:
-
-- **Interactively:** run `claude` once as the service user and sign in. Nothing else is needed.
-- **With a token:** run `claude setup-token` on your laptop and store the token outside the repo.
-  The service reads this file if it exists:
-
-  ```bash
-  sudo mkdir -p /etc/rigsby
-  echo 'CLAUDE_CODE_OAUTH_TOKEN=…' | sudo tee /etc/rigsby/env >/dev/null
-  sudo chown root:rigsby /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
-  ```
-
-Check it as the service user: `sudo -iu rigsby claude -p "say hi"`. Slack actions use claude.ai
-connectors, so use a claude.ai login (not an API key) if you use Slack.
-
-## 4. Service and nginx
+Or use a long-lived token instead: run `claude setup-token` on your laptop and store it outside the
+repo. The service reads this file if it exists:
 
 ```bash
-sudo cp deploy/rigsby-server.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now rigsby-server
-curl http://127.0.0.1:8770/health                      # the server answers locally
+sudo mkdir -p /etc/rigsby
+echo 'CLAUDE_CODE_OAUTH_TOKEN=…' | sudo tee /etc/rigsby/env >/dev/null
+sudo chown root:$(id -gn) /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
 ```
+
+Slack actions use claude.ai connectors, so use a claude.ai login (not an API key) if you use Slack.
+
+## 3. Rigsby
+
+```bash
+git clone https://github.com/Rahul-Baradol/rigsby.git ~/rigsby && cd ~/rigsby
+python3 install.py server               # answer yes to the systemd service
+curl http://127.0.0.1:8770/health       # the server answers locally
+```
+
+The installer installs uv if needed, puts `rigsby-server` on your PATH (an editable install of this
+checkout), and writes `/etc/systemd/system/rigsby-server.service` from `deploy/rigsby-server.service`
+for your user. To update later: `git pull && python3 install.py server -y` (or just
+`git pull && sudo systemctl restart rigsby-server` when no dependencies changed).
+
+## 4. nginx and HTTPS
 
 Get the certificate while nginx still serves only its default site (the Rigsby site refers to the
 certificate files, so it cannot load before they exist). certbot's nginx plugin also renews it:
@@ -75,17 +71,17 @@ sudo certbot renew --dry-run                           # renewal works with the 
 page, which polls `/activity.json` every few seconds. It shows only kinds of events ("Laptop started
 a run", "Claude chose the next step: tap", "Rigsby asked the phone to lock"), never prompts, typed
 text, apps, screen content, Slack or GitHub details, device names or IP addresses
-(`laptop/rigsby/server/activity.py`). It does show *when* Rigsby is used. After pulling a new
+(`server/rigsby_server/activity.py`). It does show *when* Rigsby is used. After pulling a new
 version of the page, copy it again: `sudo cp deploy/activity/index.html /var/www/rigsby/`.
 
 ## 5. Pair the phone and the laptop
 
-On the server (as `rigsby`, from `~/rigsby/laptop`):
+On the server:
 
 ```bash
-uv run rigsby-server pair phone --import pairing.json   # copy ~/.config/rigsby/pairing.json from the laptop
-# or: on the phone tap "Pair with server", then: uv run rigsby-server pair phone
-uv run rigsby-server pair laptop                        # prints a code
+rigsby-server pair phone --import pairing.json   # copy ~/.config/rigsby/pairing.json from the laptop
+# or: on the phone tap "Pair with server", then: rigsby-server pair phone
+rigsby-server pair laptop                        # prints a code
 ```
 
 - On the phone: Rigsby Operator → **Server URL** → `https://server.rigsby.rahulbaradol.in`, then **Start operator**.
@@ -95,7 +91,7 @@ uv run rigsby-server pair laptop                        # prints a code
 ## 6. Connectors and memory
 
 They live with the agent, so set them up on the server: `rigsby-server slack setup`,
-`rigsby-server github setup` (after `gh auth login` as `rigsby`), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
+`rigsby-server github setup` (after `gh auth login` as the service user), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
 Copy `~/.config/rigsby/memory.md` from the laptop if you want to keep your notes.
 
 Claude Code tasks now run against the server's copies of repositories, not your laptop's.
