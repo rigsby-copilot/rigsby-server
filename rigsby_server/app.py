@@ -47,7 +47,7 @@ from rigsby_server import devices
 from rigsby_server import mail
 from rigsby_server.enrollment import Enrollment
 from rigsby_server.jobs import JobRelay, laptop_name
-from rigsby_server.phone_voice import PhoneVoice
+from rigsby_server.phone_voice import PhoneAsker, PhoneVoice
 from rigsby_server.sync import MemorySync
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.laptops import Laptops
@@ -80,6 +80,8 @@ class RigsbyServer:
         self.jobs = JobRelay(self.laptops, self.phone, self.activity)
         self.runs.jobs = self.jobs
         self.voice = PhoneVoice(self.phone, self.runs)
+        self.phone_asker = PhoneAsker(self.phone, self.activity)
+        self.runs.phone_asker = self.phone_asker
         self.phone.on_event = self._phone_event
         self._server = None
         self._thread: threading.Thread | None = None
@@ -91,6 +93,8 @@ class RigsbyServer:
             self.voice.from_phone()
         elif name == "jobs":
             self.jobs.to_phone()
+        elif name == "answer":
+            self.phone_asker.answered()
 
     # --- lifecycle --------------------------------------------------------------------------------
 

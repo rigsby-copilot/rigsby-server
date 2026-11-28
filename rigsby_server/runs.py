@@ -117,6 +117,7 @@ class Runs:
         self.activity = activity or Activity()
         self.sync = sync
         self.jobs = None  # the JobRelay (jobs.py), set by the server: runs may hand work to Claude Code
+        self.phone_asker = None  # phone_voice.PhoneAsker: a run started on the phone asks there
         self.on_finished: Callable[[Run], None] | None = None  # e.g. tell the phone how its voice command ended
         self._lock = threading.Lock()
         self._current: Run | None = None
@@ -153,7 +154,8 @@ class Runs:
 
     def _run(self, run: Run, params: dict[str, Any]) -> None:
         ui = RemoteUI(self.laptops, run.run_id, run.origin, run.cancel, activity=self.activity,
-                      origin_peer=run.origin_peer)
+                      origin_peer=run.origin_peer,
+                      phone_asker=self.phone_asker if run.origin == PHONE_ORIGIN else None)
         self.activity.run_started()
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None

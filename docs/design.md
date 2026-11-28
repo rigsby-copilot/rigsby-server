@@ -110,7 +110,16 @@ Runs reach the relay through `RunJobs`, which `Runs` gives the orchestrator.
 3. It starts a run with origin `phone`, like a laptop's push-to-talk, and answers `/voice/started {run_id}` or `{error}`.
 4. When the run ends, it sends `/voice/finished {run_id, status, summary}`.
 
-The run's events go to the laptops, as for any run. So do its approvals and questions.
+The run's events go to the laptops, as for any run. Its questions and approvals go to the phone, where
+the user is (`PhoneAsker`). A laptop gets them only when the phone is offline.
+
+The phone handles commands one at a time, so asking can't block:
+
+1. `/ui/ask {id, kind, text, reasons}` shows a notification and returns at once.
+2. When the user answers, the phone nudges `answer`, and the server collects the reply with `/ui/answer {id, answer? | approved?}`.
+3. `/ui/ask_done {id}` takes away a question that timed out or whose run stopped.
+
+The public log says which device was asked, never the question or the answer.
 
 ## `rigsby_server/history.py`
 `list_runs`, `read_run`, `screenshot`, `memory_json`, `write_memory(text, base)` (raises `MemoryConflict`). The portal's `LocalBackend` and the server's RPC handlers use it.
