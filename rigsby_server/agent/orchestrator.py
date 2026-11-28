@@ -124,8 +124,8 @@ class Orchestrator:
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
         )
         if self.phone_active and self.phone is None:
-            task.finish(TaskStatus.FAILED, "No phone is paired with the Rigsby server yet. "
-                                           "Run on the server: rigsby-server pair phone")
+            task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
+                                           "In Rigsby Operator: Sign in with email")
             return task
         device = None
         if self.phone_active:
@@ -423,8 +423,8 @@ class Orchestrator:
 
     def _activate_phone(self, ctx: TaskContext) -> None:
         if self.phone is None:
-            raise PhoneUnavailable("This task needs the phone, but no phone is paired with the Rigsby server "
-                                   "(rigsby-server pair phone).")
+            raise PhoneUnavailable("This task needs the phone, but no phone is signed in to the Rigsby server "
+                                   "(in Rigsby Operator: Sign in with email).")
         device = self.phone.device_info()
         if not device.accessibility_connected:
             raise PhoneUnavailable("The Rigsby accessibility service is not enabled on the phone.")

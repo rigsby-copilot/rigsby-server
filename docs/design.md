@@ -70,7 +70,10 @@ server/
 Paired devices in `config_dir()/server/devices.json` (mode `0600`): one phone (a new one replaces it) and any number of laptops, by `key_id`.
 
 ### `cli.py`
-`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `pair phone [--code | --import pairing.json]`, `pair laptop` (prints a code), `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `city`, `memory`), which configure the server.
+`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `profile [add|remove EMAIL]` (who may sign in), `mail-test EMAIL`, `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `atlas`, `memory`), which configure the server.
+
+### `enrollment.py`, `profile.py`, `mail.py`
+Signing devices in with an emailed code (`WS /ws/enroll`, protocol in `rigsby_core/enroll.py`). The code and the server's ECDH key live only in memory for one connection (10 minutes, 5 tries). Codes go only to emails in `profile.json`; other emails get the same reply and no mail. `RateLimiter` allows one code per email every 30 s, 6 an hour, 40 an hour overall. `mail.py` sends through Resend (`RESEND_API_KEY`, from `no-reply@rigsby.rahulbaradol.in`), or prints codes with `RIGSBY_MAIL=console`.
 
 
 ## `rigsby_server/history.py`
@@ -157,3 +160,4 @@ Checks that don't rely on the model's judgement.
 | `test_atlas.py` | `atlas_*` action validation (and that the ride-recording actions are gone), prompt and schema, phone-free runs, navigation by route id, `atlas_plan` origin from Atlas's latest fix (trusted only while a ride records or for 15 minutes), an explicit origin skipping the lookup, and failing cleanly without setup. |
 | `test_safety.py` | Commit buttons need confirmation, navigation doesn't, password fields are blocked. |
 | `test_history.py` | Run history newest first with screenshots, paths outside the run logs refused, memory saves that would overwrite a newer note refused. |
+| `test_enrollment.py` | Against a real server with a fake mailer: an allowed email signs a laptop in and it connects, wrong codes retried then refused, an unknown email gets no mail and cannot sign in, the phone signs in and replaces the old phone, mail problems reported, rate limits, the Resend request. |

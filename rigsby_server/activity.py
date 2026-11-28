@@ -111,6 +111,12 @@ class Activity:
     def refused(self, role: str) -> None:
         self.add("Server", f"refused a {_role(role).lower()} connection (failed authentication)")
 
+    def signed_in(self, role: str) -> None:
+        self.add(_role(role), "signed in with an emailed code")
+
+    def sign_in_refused(self, role: str) -> None:
+        self.add("Server", f"refused a {_role(role).lower()} sign-in (wrong code)")
+
     def laptop_request(self, method: str, params: dict[str, Any] | None = None) -> None:
         text = LAPTOP_REQUESTS.get(method)
         if text is None:
