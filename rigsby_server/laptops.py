@@ -70,6 +70,16 @@ class Laptops:
                 continue  # that connection just ended (a short command): try the laptop's next one
         raise ChannelClosed(f"laptop {key_id} is not connected")
 
+    def notify_one(self, key_id: str, name: str, params: dict[str, Any]) -> bool:
+        """An event to one laptop, on its longest-lived connection; False if it isn't connected."""
+        for peer in self._of(key_id):
+            try:
+                peer.notify(name, params)
+                return True
+            except ChannelClosed:
+                continue
+        return False
+
     def connected(self) -> list[str]:
         with self._lock:
             return [k for k, peers in self._peers.items() if peers]

@@ -30,6 +30,7 @@ from typing import Any, Callable
 
 from websockets.sync.server import ServerConnection, serve
 
+from rigsby_server.clipboard import Clipboard
 from rigsby_server import history
 from rigsby_server.connectors.atlas import Atlas
 from rigsby_server.connectors.github import GitHub
@@ -69,6 +70,8 @@ class RigsbyServer:
                                phone_paired=lambda: devices.phone() is not None)
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
                          make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
+        self.clipboard = Clipboard(self.laptops, self.phone, self.activity)
+        self.phone.on_event = lambda name: self.clipboard.from_phone() if name == "clipboard" else None
         self._server = None
         self._thread: threading.Thread | None = None
 
@@ -194,6 +197,7 @@ class RigsbyServer:
             "runs.get": lambda p: history.read_run(str(p.get("id", ""))),
             "runs.screenshot": self._screenshot,
             "sync.announce": lambda p: self.sync.announce(key_id, p),
+            "clip.send": lambda p: self.clipboard.from_laptop(key_id, p),
         }
 
     def status(self) -> dict[str, Any]:
