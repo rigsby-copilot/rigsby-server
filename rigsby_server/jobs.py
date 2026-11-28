@@ -5,16 +5,16 @@ that has Claude Code (it asks them, right then); that laptop keeps it, runs it a
 which the server passes on to your other devices. A list of jobs is gathered live from the laptops
 online, so jobs on a laptop that is offline don't show until it is back.
 
-    laptop -> server   jobs.create {prompt, laptop?, folder?, run_at?}  -> job     (laptop: a name or key id)
+    laptop -> server   jobs.create {prompt, laptop?, folder?, run_at? | when?}  -> job   (laptop: a name or key id)
                        jobs.list                                        -> {jobs, laptops}
                        jobs.cancel {id}                                 -> job
                        event job.changed {job}                          (from the laptop running it)
     server -> laptop   jobs.access, job.add, jobs.list, job.cancel      (client/rigsby_client/jobs.py)
                        event job.changed {job}                          (passed on to the other laptops)
-    phone  -> server   {"type": "event", "name": "jobs"}                "I have something for you"
-    server -> phone    /jobs/outbox -> {action: "create" | "cancel" | "list", prompt?, laptop?, folder?, run_at?, id?}
-                       /jobs/state {jobs, laptops, created?, cancelled?, error?}
-                       /jobs/changed {job}
+    server -> phone    /jobs/changed {job}                              (it tells the user when a job ends)
+
+Jobs are usually created by Rigsby's agent (runs.RunJobs) from a spoken or typed command: it takes the
+project's folder from the user's memory. `when` ("18:30", "in 2h") is read by the laptop, in its time zone.
 
 The public activity log says only that a job was handed to a laptop or ended, never its prompt.
 """
@@ -114,7 +114,7 @@ class JobRelay:
         try:
             job = self.laptops.request(laptop["key_id"], "job.add", {
                 "prompt": prompt, "folder": str(params.get("folder") or ""), "run_at": float(params.get("run_at") or 0),
-                "created_by": created_by}, timeout=ACCESS_TIMEOUT)
+                "when": str(params.get("when") or ""), "created_by": created_by}, timeout=ACCESS_TIMEOUT)
         except (ChannelClosed, TimeoutError) as e:
             raise RemoteError("unreachable", f"{laptop['name']} didn't take the job: {_why(e)}") from e
         if self.activity is not None:
@@ -156,27 +156,6 @@ class JobRelay:
         if self.phone.connected:
             threading.Thread(target=self._tell_phone, args=("/jobs/changed", {"job": job}), daemon=True,
                              name="rigsby-job-phone").start()
-
-    # --- the phone --------------------------------------------------------------------------------
-
-    def from_phone(self) -> None:
-        """The phone nudged us: fetch what it wants (create, cancel, or just the list), do it, send the state."""
-        try:
-            want = self.phone.call("/jobs/outbox", {}) or {}
-        except OperatorError as e:
-            log.info("Jobs request from the phone not fetched: %s", e)
-            return
-        state: dict[str, Any] = {}
-        try:
-            action = str(want.get("action") or "list")
-            if action == "create":
-                state["created"] = self.create(want, created_by=PHONE)
-            elif action == "cancel":
-                state["cancelled"] = self.cancel(want)
-        except RemoteError as e:
-            state["error"] = e.message
-        state.update(self.list())
-        self._tell_phone("/jobs/state", state)
 
     def _tell_phone(self, path: str, payload: dict[str, Any]) -> None:
         try:

@@ -10,7 +10,8 @@ from typing import Protocol
 from rigsby_server.memory import MemoryUnavailable, NoMemory
 from rigsby_core.connection import CommandError, OperatorError
 from rigsby_core.phone import Phone
-from rigsby_core.models.action import (Action, ATLAS_ACTIONS, GITHUB_ACTIONS, NEEDS_PHONE, SLACK_ACTIONS, ActionValidationError)
+from rigsby_core.models.action import (Action, ATLAS_ACTIONS, GITHUB_ACTIONS, JOB_ACTIONS, NEEDS_PHONE, SLACK_ACTIONS,
+                                      ActionValidationError)
 from rigsby_core.models.observation import Observation, fit_dimensions, resize_for_model
 from rigsby_core.models.task import Step, StepResult, Task, TaskStatus
 from rigsby_server.agent import planner, safety
@@ -48,6 +49,12 @@ _ONLY_LOCK = re.compile(
 _MENTIONS_GITHUB = re.compile(
     r"\b(github|git\s+hub|gh|workflows?|ci|cd|ci/cd|pipelines?|actions|"
     r"deploy\w*|redeploy\w*|releases?|builds?|repos?|repository|repositories)\b",
+    re.IGNORECASE,
+)
+# Coding work for Claude Code on a laptop ("claude" is often heard as "cloud" or "clawed").
+_MENTIONS_CODE = re.compile(
+    r"\b(claude|cloud code|clawed|clod|jobs?|codebase|coding|projects?|bugs?|refactor\w*|tests?|"
+    r"pull requests?|prs?|branch\w*|commit\w*|implement\w*|fix(?:es|ing)? (?:the|a|my) (?:bug|build|test)s?)\b",
     re.IGNORECASE,
 )
 _MENTIONS_ATLAS = re.compile(
@@ -95,6 +102,7 @@ class Orchestrator:
         github: GitHub | None = None,
         atlas: Atlas | None = None,
         memory=None,
+        jobs=None,
     ):
         self.phone = phone
         # Where the user's notes come from and go to (on the server: their devices, see memory.py).
@@ -113,6 +121,8 @@ class Orchestrator:
         self.slack = slack
         self.github = github
         self.atlas = atlas
+        # Claude Code jobs on the user's laptops (server jobs.py, through runs.RunJobs); None = not offered.
+        self.jobs = jobs
         # False while a Slack run has not needed the phone yet (see run()).
         self.phone_active = True
 
@@ -125,6 +135,7 @@ class Orchestrator:
             (self.slack is not None and _MENTIONS_SLACK.search(objective))
             or (self.github is not None and _MENTIONS_GITHUB.search(objective))
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
+            or (self.jobs is not None and _MENTIONS_CODE.search(objective))
         )
         if self.phone_active and self.phone is None:
             task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
@@ -227,11 +238,14 @@ class Orchestrator:
                 want_screenshot = True
                 continue
 
-            if action.type in SLACK_ACTIONS or action.type in GITHUB_ACTIONS or action.type in ATLAS_ACTIONS:
+            if action.type in SLACK_ACTIONS or action.type in GITHUB_ACTIONS or action.type in ATLAS_ACTIONS \
+                    or action.type in JOB_ACTIONS:
                 if action.type in SLACK_ACTIONS:
                     step.result = self._slack(action, decision)
                 elif action.type in GITHUB_ACTIONS:
                     step.result = self._github(action, decision)
+                elif action.type in JOB_ACTIONS:
+                    step.result = self._job(action, decision)
                 else:
                     step.result = self._city(action, decision)
                 ctx.add_step(step)
@@ -394,6 +408,23 @@ class Orchestrator:
             return StepResult(True, "dry run: not executed")
         self._check_cancel()
         return self.github.trigger(action["repo"], action["workflow"], action.get("ref"), action.get("inputs"))
+
+    def _job(self, action, decision: planner.Decision) -> StepResult:
+        """Claude Code jobs: handed to a laptop with Claude Code, which runs them; the server keeps none."""
+        if self.jobs is None:
+            return StepResult(False, "Claude Code jobs are not available here.")
+        if self.dry_run:
+            return StepResult(True, "dry run: not executed")
+        if action.type == "claude_code_job" and decision.sensitive:
+            reasons = ["hands work to Claude Code on a laptop"] + ([decision.sensitive_reason] if decision.sensitive_reason else [])
+            if not self.ui.confirm(self.describe_for_user(action, None), reasons):
+                return StepResult(False, "the user declined this job; do not retry it, ask or finish")
+        self._check_cancel()
+        if action.type == "claude_code_job":
+            return self.jobs.create(action["prompt"], action["folder"], action.get("laptop", ""), action.get("when", ""))
+        if action.type == "claude_code_cancel":
+            return self.jobs.cancel(action["job_id"])
+        return self.jobs.list()
 
     def _city(self, action, decision: planner.Decision) -> StepResult:
         """Atlas actions: plain HTTP calls to Atlas, never the phone."""
@@ -601,6 +632,7 @@ class Orchestrator:
                 prompt = planner.system_prompt(
                     ctx.task.memory, slack=self.slack is not None, github=self.github is not None,
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",
+                    jobs=self.jobs is not None,
                     atlas=self.atlas is not None)
                 raw = self.reasoner.decide(prompt, content, planner.DECISION_SCHEMA)
                 return planner.fill_selection(planner.parse_decision(raw), ctx.task.selected_text)

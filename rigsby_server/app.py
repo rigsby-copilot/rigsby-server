@@ -47,6 +47,7 @@ from rigsby_server import devices
 from rigsby_server import mail
 from rigsby_server.enrollment import Enrollment
 from rigsby_server.jobs import JobRelay, laptop_name
+from rigsby_server.phone_voice import PhoneVoice
 from rigsby_server.sync import MemorySync
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.laptops import Laptops
@@ -77,6 +78,8 @@ class RigsbyServer:
                          make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
         self.clipboard = Clipboard(self.laptops, self.phone, self.activity)
         self.jobs = JobRelay(self.laptops, self.phone, self.activity)
+        self.runs.jobs = self.jobs
+        self.voice = PhoneVoice(self.phone, self.runs)
         self.phone.on_event = self._phone_event
         self._server = None
         self._thread: threading.Thread | None = None
@@ -84,8 +87,8 @@ class RigsbyServer:
     def _phone_event(self, name: str) -> None:
         if name == "clipboard":
             self.clipboard.from_phone()
-        elif name == "jobs":
-            self.jobs.from_phone()
+        elif name == "voice":
+            self.voice.from_phone()
 
     # --- lifecycle --------------------------------------------------------------------------------
 

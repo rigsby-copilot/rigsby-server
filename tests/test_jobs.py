@@ -36,23 +36,25 @@ def two(home, tmp_path):  # noqa: F811
 
 
 class Phone(FakeOperator):
-    def __init__(self, server, outbox=None):
-        self.states: list[dict] = []
+    """A phone that hears about jobs and speaks voice commands."""
+
+    def __init__(self, server, spoken=None):
         self.changes: list[dict] = []
-        self.outbox = outbox or {"action": "list"}
+        self.voice: list[tuple[str, dict]] = []
+        self.spoken = spoken
         super().__init__(url(server), handler=self.handle)
 
     def handle(self, path, body):
-        if path == "/jobs/outbox":
-            return "json", self.outbox
-        if path == "/jobs/state":
-            self.states.append(body)
-        elif path == "/jobs/changed":
+        if path == "/jobs/changed":
             self.changes.append(body["job"])
+        elif path == "/voice/outbox":
+            return "json", {"text": self.spoken}
+        elif path.startswith("/voice/"):
+            self.voice.append((path, {k: v for k, v in body.items() if k != "request_id"}))
         return "json", {}
 
-    def nudge(self):
-        self.ws.send(json.dumps({"type": "event", "name": "jobs"}))
+    def say(self):
+        self.ws.send(json.dumps({"type": "event", "name": "voice"}))
 
 
 def test_a_job_goes_to_the_laptop_with_claude_code(two, tmp_path):
@@ -119,28 +121,6 @@ def test_changes_are_passed_on_to_the_other_devices_and_the_server_keeps_nothing
     assert not list((home / "config" / "server").glob("*job*"))  # nothing stored on the server
 
 
-def test_the_phone_creates_a_job_and_gets_the_state_back(two, tmp_path):
-    server, mine, my_jobs, office, office_jobs = two
-    phone = Phone(server, outbox={"action": "create", "prompt": "fix the login bug", "folder": str(tmp_path)})
-    assert wait_for(lambda: server.phone.connected)
-    phone.nudge()
-    assert wait_for(lambda: phone.states, timeout=10)
-    state = phone.states[0]
-    assert state["created"]["created_by"] == "phone" and state["created"]["laptop_name"] == "office mac"
-    assert [j["prompt"] for j in state["jobs"]] == ["fix the login bug"]
-    assert {lap["name"] for lap in state["laptops"]} == {"office mac", "test laptop"}
-
-
-def test_the_phone_hears_why_a_job_was_refused(home, tmp_path):  # noqa: F811
-    server = start_server()
-    phone = Phone(server, outbox={"action": "create", "prompt": "x"})
-    assert wait_for(lambda: server.phone.connected)
-    phone.nudge()
-    assert wait_for(lambda: phone.states, timeout=10)
-    assert "No laptop with Claude Code" in phone.states[0]["error"] and phone.states[0]["jobs"] == []
-    server.stop()
-
-
 def test_running_jobs_are_listed_first(two, tmp_path):
     server, mine, my_jobs, office, office_jobs = two
     a = mine.request("jobs.create", {"prompt": "a", "folder": str(tmp_path), "run_at": 9e9}, timeout=30)
@@ -166,3 +146,108 @@ def test_the_cli_hands_out_lists_and_cancels(two, tmp_path, monkeypatch, capsys)
     assert cli.main(["jobs", "cancel", job_id]) == 0 and "cancelled" in capsys.readouterr().out
     assert cli.main(["job", "x", "--laptop", "test laptop"]) == 1   # a clean message, not a traceback
     assert "can't take jobs" in capsys.readouterr().out
+
+
+# --- the agent hands work over, with the folder from memory ------------------------------------------------
+
+class Notes:
+    def __init__(self, text):
+        self.text = text
+
+    def for_prompt(self):
+        return self.text
+
+    def add(self, note):
+        return note
+
+
+def test_the_agent_takes_the_folder_from_memory_and_hands_the_job_over(two, tmp_path):
+    from rigsby_core.models.task import TaskStatus
+    from rigsby_server.agent.orchestrator import Orchestrator
+    from rigsby_server.runs import RunJobs
+    from tests.fakes import AutoUI, ScriptedReasoner
+    from tests.test_orchestrator import decision
+
+    server, mine, my_jobs, office, office_jobs = two
+    project = tmp_path / "rigsby"
+    project.mkdir()
+    reasoner = ScriptedReasoner([
+        decision({"type": "claude_code_job", "prompt": "Fix the login bug in rigsby and run its tests.",
+                  "folder": str(project), "laptop": "office mac", "when": "in 2h"}),
+        decision({"type": "done", "summary": "Handed to office mac"}),
+    ])
+    notes = Notes(f"- Projects: rigsby is at {project} on the office mac")
+    task = Orchestrator(None, reasoner, AutoUI(), memory=notes, jobs=RunJobs(server.jobs, "phone")).run(
+        "fix the login bug in rigsby in two hours", spoken=True)
+    assert task.status == TaskStatus.COMPLETED
+    assert "claude_code_job" in reasoner.system_prompts[0] and f"rigsby is at {project}" in reasoner.system_prompts[0]
+    [job] = office_jobs.list()
+    assert job.folder == str(project) and job.created_by == "phone" and job.run_at > 0
+    assert "handed to office mac" in reasoner.prompts[1][-1]["text"]   # the agent sees where it went
+
+
+def test_a_job_with_a_made_up_folder_is_refused_before_it_leaves(two):
+    from rigsby_core.models.action import ActionValidationError, parse_action
+
+    with pytest.raises(ActionValidationError):
+        parse_action({"type": "claude_code_job", "prompt": "x", "folder": "rigsby"})
+    action = parse_action({"type": "claude_code_job", "prompt": " x ", "folder": "~/code/app", "laptop": ""})
+    assert action.params == {"prompt": "x", "folder": "~/code/app"}
+
+
+def test_listing_and_cancelling_through_the_agent(two, tmp_path):
+    from rigsby_server.runs import RunJobs
+
+    server, mine, my_jobs, office, office_jobs = two
+    jobs = RunJobs(server.jobs, None)
+    created = jobs.create("tidy imports", str(tmp_path), when="tomorrow 9:00")
+    assert created.ok and "scheduled for tomorrow 9:00" in created.message
+    job_id = office_jobs.list()[0].id
+    listing = jobs.list()
+    assert "office mac: takes jobs" in listing.message and job_id in listing.message
+    assert "test laptop: no jobs" in listing.message
+    assert jobs.cancel(job_id).message.endswith("cancelled")
+    refused = jobs.create("x", "/no/such/folder")
+    assert not refused.ok and "no job was started" in refused.message
+
+
+# --- voice commands from the phone ------------------------------------------------------------------------
+
+def test_a_voice_command_on_the_phone_starts_a_run_and_the_phone_hears_the_end(home):  # noqa: F811
+    from rigsby_core.models.task import Task, TaskStatus
+
+    seen = {}
+
+    class Agent:
+        def __init__(self, jobs):
+            seen["jobs"] = jobs
+
+        def run(self, objective, **kw):
+            seen["objective"], seen["spoken"], seen["source"] = objective, kw.get("spoken"), kw.get("source")
+            task = Task(objective=objective, max_steps=1)
+            task.finish(TaskStatus.COMPLETED, "Handed to office mac")
+            return task
+
+    server = start_server(make_orchestrator=lambda phone, ui, cancel, **kw: Agent(kw.get("jobs")))
+    phone = Phone(server, spoken="  fix the login   bug in rigsby ")
+    assert wait_for(lambda: server.phone.connected)
+    phone.say()
+    assert wait_for(lambda: len(phone.voice) == 2, timeout=10)
+    heard = dict(phone.voice)   # a quick run may end before "started" arrives: the phone takes either order
+    s_body, f_body = heard["/voice/started"], heard["/voice/finished"]
+    assert s_body["text"] == "fix the login bug in rigsby"
+    assert f_body == {"run_id": s_body["run_id"], "status": "completed",
+                                                         "summary": "Handed to office mac"}
+    assert seen["objective"] == "fix the login bug in rigsby" and seen["spoken"] and seen["source"] == "phone"
+    assert seen["jobs"].created_by == "phone"
+    server.stop()
+
+
+def test_the_phone_hears_when_it_was_not_caught(home):  # noqa: F811
+    server = start_server()
+    phone = Phone(server, spoken="   ")
+    assert wait_for(lambda: server.phone.connected)
+    phone.say()
+    assert wait_for(lambda: phone.voice, timeout=10)
+    assert phone.voice[0] == ("/voice/started", {"error": "Didn't catch anything."})
+    server.stop()
