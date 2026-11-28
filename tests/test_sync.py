@@ -58,7 +58,7 @@ def test_a_new_laptop_gets_the_memory_from_one_that_has_it(tmp_path):
     server, a, b = setup(tmp_path)
     a.repo.add_note("Slack: use Acme")
     a.repo.add_note("Home is Indiranagar")
-    assert b.sync()["transfers"] == 1
+    assert b.sync() == {"transfers": 1, "conflicts": [], "devices": 2}
     assert b.repo.read() == a.repo.read() and b.repo.head() == a.repo.head()
     assert a.sync()["transfers"] == 0   # idempotent
     assert not (config.config_dir() / "memory.md").exists()
@@ -205,4 +205,14 @@ def test_history_that_diverged_from_the_phone_is_merged_on_a_laptop(tmp_path):
     assert "from the phone's side" in b.repo.notes() and "unrelated start on b" in b.repo.notes()
     assert replica.repo.head() == b.repo.head()                # the phone fast-forwarded to b's merge
     operator.close()
+    server.stop()
+
+
+def test_a_laptop_alone_is_told_nobody_else_was_online(tmp_path):
+    """Sync happens only between devices connected at the same time; alone, `devices` is 1."""
+    server, a, b = setup(tmp_path)
+    b.link.close()
+    assert wait_for(lambda: len(server.laptops.connected()) == 1)
+    a.repo.add_note("only here")
+    assert a.sync() == {"transfers": 0, "conflicts": [], "devices": 1}
     server.stop()
