@@ -72,7 +72,8 @@ page, which polls `/activity.json` every few seconds. It shows only kinds of eve
 a run", "Claude chose the next step: tap", "Rigsby asked the phone to lock"), never prompts, typed
 text, apps, screen content, Slack or GitHub details, device names or IP addresses
 (`server/rigsby_server/activity.py`). It does show *when* Rigsby is used. After pulling a new
-version of the page, copy it again: `sudo cp deploy/activity/index.html /var/www/rigsby/`.
+version of the page, `python3 install.py server` copies it there again (or by hand:
+`sudo cp deploy/activity/index.html /var/www/rigsby/`).
 
 ## 5. Email sign-in (Resend)
 
