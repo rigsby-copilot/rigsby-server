@@ -251,3 +251,29 @@ def test_the_phone_hears_when_it_was_not_caught(home):  # noqa: F811
     assert wait_for(lambda: phone.voice, timeout=10)
     assert phone.voice[0] == ("/voice/started", {"error": "Didn't catch anything."})
     server.stop()
+
+
+# --- the portal (http://localhost:8766) shows the jobs on every laptop of the profile -------------------------
+
+def test_the_portal_lists_jobs_across_laptops_and_cancels_one(two, tmp_path):
+    from rigsby_client.portal.server import PortalServer, RemoteBackend
+    from tests.portal_call import call
+
+    server, mine, my_jobs, office, office_jobs = two
+    job = mine.request("jobs.create", {"prompt": "nightly cleanup", "folder": str(tmp_path), "when": "in 2h"}, timeout=30)
+    portal = PortalServer(None, RemoteBackend(mine), port=0)
+    portal.start()
+    try:
+        status, body = call(portal, "GET", "/api/jobs")
+        listing = json.loads(body)
+        assert status == 200 and [j["id"] for j in listing["jobs"]] == [job["id"]]
+        assert listing["jobs"][0]["laptop_name"] == "office mac"
+        assert {lap["name"]: lap["available"] for lap in listing["laptops"]} == {"office mac": True, "test laptop": False}
+        status, body = call(portal, "POST", f"/api/jobs/{job['id']}/cancel", {})
+        assert status == 200 and json.loads(body)["status"] == CANCELLED
+        status, _ = call(portal, "POST", "/api/jobs/not-an-id/cancel", {})
+        assert status != 200
+        status, _ = call(portal, "POST", f"/api/jobs/{job['id']}/cancel", {}, origin="https://evil.example")
+        assert status == 403   # other websites can't cancel your jobs
+    finally:
+        portal.stop()
