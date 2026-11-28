@@ -1,6 +1,8 @@
-"""Devices paired with this server: one phone and any number of laptops.
+"""Devices signed in to this server: one phone and any number of laptops.
 
-Stored in config_dir()/server/devices.json with mode 0600 (it holds the pairing keys).
+Each device's key comes from signing in with an emailed code (enrollment.py); devices paired with the
+older pairing codes keep working. Stored in config_dir()/server/devices.json with mode 0600 (it holds
+the keys).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ class Device:
     key_b64: str
     name: str
     paired_at: float
+    email: str = ""
 
     @property
     def key(self) -> bytes:
@@ -62,11 +65,11 @@ def phone() -> Device | None:
     return next((d for d in load() if d.role == "phone"), None)
 
 
-def add(role: str, key: bytes, name: str) -> Device:
-    """Pairs a device. A new phone replaces the old one; laptops accumulate."""
+def add(role: str, key: bytes, name: str, email: str = "") -> Device:
+    """Adds a device. A new phone replaces the old one; laptops accumulate."""
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
-    device = Device(role, crypto.key_id(key), crypto.b64(key), name, time.time())
+    device = Device(role, crypto.key_id(key), crypto.b64(key), name, time.time(), email)
     keep = [d for d in load() if d.key_id != device.key_id and not (role == "phone" and d.role == "phone")]
     _save(keep + [device])
     return device

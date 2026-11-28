@@ -74,29 +74,46 @@ text, apps, screen content, Slack or GitHub details, device names or IP addresse
 (`server/rigsby_server/activity.py`). It does show *when* Rigsby is used. After pulling a new
 version of the page, copy it again: `sudo cp deploy/activity/index.html /var/www/rigsby/`.
 
-## 5. Pair the phone and the laptop
+## 5. Email sign-in (Resend)
 
-On the server:
+Devices sign in with a 6-digit code emailed from `no-reply@rigsby.rahulbaradol.in`.
 
-```bash
-rigsby-server pair phone --import pairing.json   # copy ~/.config/rigsby/pairing.json from the laptop
-# or: on the phone tap "Pair with server", then: rigsby-server pair phone
-rigsby-server pair laptop                        # prints a code
-```
+1. In [Resend](https://resend.com), add the domain `rigsby.rahulbaradol.in` and create the DNS records
+   it lists (SPF/DKIM `TXT` and `MX` under `rahulbaradol.in`); wait until Resend shows it verified.
+2. Create an API key with *sending* access and add it to the service's environment file:
 
-- On the phone: Rigsby Operator → **Server URL** → `https://server.rigsby.rahulbaradol.in`, then **Start operator**.
-- On the laptop: `rigsby connect https://server.rigsby.rahulbaradol.in` and enter the code.
-- `rigsby status` shows the phone connected.
+   ```bash
+   sudo mkdir -p /etc/rigsby
+   echo 'RESEND_API_KEY=re_…' | sudo tee -a /etc/rigsby/env >/dev/null
+   sudo chown root:$(id -gn) /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
+   sudo systemctl restart rigsby-server
+   ```
 
-## 6. Connectors and memory
+3. Allow your email, and check that mail arrives:
+
+   ```bash
+   rigsby-server profile add you@example.com
+   set -a; . /etc/rigsby/env; set +a; rigsby-server mail-test you@example.com
+   ```
+
+## 6. Sign in the phone and the laptop
+
+- Phone: Rigsby Operator → **Server URL** → `https://server.rigsby.rahulbaradol.in` → **Sign in with
+  email** → the code from the email → **Start operator**.
+- Laptop: `rigsby connect https://server.rigsby.rahulbaradol.in`, your email, then the code.
+- `rigsby status` shows the phone connected; `rigsby-server devices` lists both, with the email.
+
+Devices paired with the older pairing codes keep working.
+
+## 7. Connectors and memory
 
 They live with the agent, so set them up on the server: `rigsby-server slack setup`,
 `rigsby-server github setup` (after `gh auth login` as the service user), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
-Copy `~/.config/rigsby/memory.md` from the laptop if you want to keep your notes.
+The memory lives on your devices, not here: an old `~/.config/rigsby/memory.md` on the server is handed to the first laptop that syncs and then deleted.
 
 Claude Code tasks now run against the server's copies of repositories, not your laptop's.
 
 ## Backups
 
-`~/.config/rigsby` (pairing keys, connector setups, memory) and `~/.local/share/rigsby/runs`
+`~/.config/rigsby` (device keys, the profile, connector setups) and `~/.local/share/rigsby/runs`
 (run logs with screenshots). The keys are secrets: encrypt backups.

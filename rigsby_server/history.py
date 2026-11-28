@@ -1,5 +1,5 @@
-"""Run history and memory, as plain data. Lives with the agent; laptops read it through the server
-(runs.list, runs.get, runs.screenshot, memory.get, memory.put), e.g. for the portal."""
+"""Run history as plain data. Lives with the agent; laptops read it through the server
+(runs.list, runs.get, runs.screenshot), e.g. for the portal. (The memory lives on the devices.)"""
 
 from __future__ import annotations
 
@@ -9,15 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from rigsby_core import config
-from rigsby_server import memory
 
 RUN_ID = re.compile(r"^\d{8}-\d{6}$")
 SHOT = re.compile(r"^step_\d{2,}\.png$")
 MAX_RUNS = 300
-
-
-class MemoryConflict(Exception):
-    """The memory file changed since the editor loaded it."""
 
 
 def list_runs(limit: int = MAX_RUNS) -> list[dict[str, Any]]:
@@ -60,19 +55,6 @@ def screenshot(run_id: str, name: str) -> bytes | None:
         return None
     f = config.runs_dir() / run_id / name
     return f.read_bytes() if f.is_file() else None
-
-
-def memory_json() -> dict[str, Any]:
-    return {"text": memory.read(), "path": str(memory.path())}
-
-
-def write_memory(text: str, base: str | None = None) -> dict[str, Any]:
-    """`base` is the text the editor started from: refuse (MemoryConflict) if a note was added
-    meanwhile, e.g. "remember …" by voice."""
-    if base is not None and base != memory.read():
-        raise MemoryConflict("Memory changed while you were editing.")
-    memory.write(text)
-    return memory_json()
 
 
 def _read_task(d: Path) -> dict[str, Any] | None:

@@ -3,7 +3,8 @@
     GET /health      {"service": "rigsby-server", "phone_connected", "laptops"}  (no auth; for nginx/monitoring)
     GET /activity.json?after=SEQ  the redacted public activity log (activity.py) for the static page
     WS  /ws/phone    the Rigsby Operator app (handshake, then sealed commands; see phone_link.py)
-    WS  /ws/laptop   the laptop client (handshake, then the sealed RPC channel; see rigsby/channel.py)
+    WS  /ws/laptop   the laptop client (handshake, then the sealed RPC channel; see rigsby_core/channel.py)
+    WS  /ws/enroll   sign a device in with an emailed code (enrollment.py; rigsby_core/enroll.py)
 
 Plain ws:// on its own port; in production nginx terminates TLS in front of it (deploy/). Every
 message is also sealed with the device's pairing key, so TLS is not what keeps commands safe.
@@ -13,7 +14,8 @@ Requests a laptop may make:
     run.start {objective, spoken?, selected_text?, source?, previous?, model?, max_steps?} -> {run_id}
     run.cancel {run_id}      run.status {run_id}
     phone.call {path, payload?, binary?, retries?, timeout?} -> {data} | {meta, data_b64}
-    runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}   memory.get   memory.put {text, base?}
+    runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}
+    sync.announce            this laptop's memory changed or it connected: sync the devices (sync.py)
 Events and requests the server sends: ui.info, ui.decision, ui.result, run.finished; ui.confirm, ui.ask.
 """
 
@@ -22,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from http import HTTPStatus
 from typing import Any, Callable
 
@@ -36,6 +39,9 @@ from rigsby_core import crypto
 from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
 from rigsby_core.handshake import CLOSE_UNAUTHORIZED, HandshakeError, server_side
 from rigsby_server import devices
+from rigsby_server import mail
+from rigsby_server.enrollment import Enrollment
+from rigsby_server.sync import MemorySync
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.laptops import Laptops
 from rigsby_server.phone_link import PhoneLink
@@ -44,20 +50,25 @@ from rigsby_server.runs import Runs, default_orchestrator
 DEFAULT_PORT = 8770
 MAX_MESSAGE = 32 * 1024 * 1024  # screenshots
 ROLES = {"/ws/phone": "phone", "/ws/laptop": "laptop"}
+ENROLL_PATH = "/ws/enroll"
 
 log = logging.getLogger("rigsby.server")
 
 
 class RigsbyServer:
     def __init__(self, host: str = "0.0.0.0", port: int = DEFAULT_PORT, *, model: str | None = None,
-                 max_steps: int = 25, make_orchestrator: Callable[..., Any] = default_orchestrator):
+                 max_steps: int = 25, make_orchestrator: Callable[..., Any] = default_orchestrator,
+                 mailer: Any = "env"):
         self.host = host
         self.port = port
         self.phone = PhoneLink()
         self.laptops = Laptops()
         self.activity = Activity()
+        self.enrollment = Enrollment(mail.from_env() if mailer == "env" else mailer, self.activity)
+        self.sync = MemorySync(self.laptops, self.activity, phone=self.phone,
+                               phone_paired=lambda: devices.phone() is not None)
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
-                         make_orchestrator=make_orchestrator, activity=self.activity)
+                         make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
         self._server = None
         self._thread: threading.Thread | None = None
 
@@ -98,12 +109,16 @@ class RigsbyServer:
             return response
         if path == "/activity.json":
             return self._activity_response(connection, request)
-        if path not in ROLES:
+        if path not in ROLES and path != ENROLL_PATH:
             return connection.respond(HTTPStatus.NOT_FOUND, "not found\n")
         return None  # continue with the WebSocket handshake
 
     def _handle(self, ws: ServerConnection) -> None:
-        role = ROLES[ws.request.path.split("?", 1)[0]]
+        path = ws.request.path.split("?", 1)[0]
+        if path == ENROLL_PATH:
+            self.enrollment.handle(ws)
+            return
+        role = ROLES[path]
         try:
             key, hello, challenge = server_side(ws, role, lambda key_id: _key(role, key_id))
         except HandshakeError as e:
@@ -116,6 +131,7 @@ class RigsbyServer:
         self.activity.connected(role)
         try:
             if role == "phone":
+                threading.Thread(target=self._sync_when_phone_connects, daemon=True, name="rigsby-memory-sync").start()
                 self.phone.serve(ws, key, hello)
             else:
                 peer = Peer(ws, key, challenge, sending="down", receiving="up", handlers=self._laptop_handlers(key_id))
@@ -127,6 +143,13 @@ class RigsbyServer:
         finally:
             log.info("%s %s disconnected", role.capitalize(), key_id)
             self.activity.disconnected(role)
+
+    def _sync_when_phone_connects(self) -> None:
+        deadline = time.monotonic() + 10
+        while not self.phone.connected and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if self.phone.connected:
+            self.sync.announce("phone")
 
     # --- laptop requests --------------------------------------------------------------------------
 
@@ -167,8 +190,7 @@ class RigsbyServer:
             "runs.list": lambda p: history.list_runs(int(p.get("limit") or history.MAX_RUNS)),
             "runs.get": lambda p: history.read_run(str(p.get("id", ""))),
             "runs.screenshot": self._screenshot,
-            "memory.get": lambda p: history.memory_json(),
-            "memory.put": self._memory_put,
+            "sync.announce": lambda p: self.sync.announce(key_id, p),
         }
 
     def status(self) -> dict[str, Any]:
@@ -184,7 +206,7 @@ class RigsbyServer:
 
     def _phone_call(self, p: dict[str, Any]) -> dict[str, Any]:
         if devices.phone() is None:
-            raise RemoteError("unreachable", "No phone is paired with the Rigsby server (rigsby-server pair phone).")
+            raise RemoteError("unreachable", "No phone is signed in to the Rigsby server (in Rigsby Operator: Sign in with email).")
         binary = bool(p.get("binary"))
         try:
             result = LoggedPhone(self.phone, self.activity, "Laptop").call(
@@ -206,15 +228,6 @@ class RigsbyServer:
     def _screenshot(self, p: dict[str, Any]) -> dict[str, Any] | None:
         data = history.screenshot(str(p.get("id", "")), str(p.get("name", "")))
         return None if data is None else {"data_b64": crypto.b64(data)}
-
-    def _memory_put(self, p: dict[str, Any]) -> dict[str, Any]:
-        text, base = p.get("text"), p.get("base")
-        if not isinstance(text, str):
-            raise RemoteError("invalid", "text must be a string")
-        try:
-            return history.write_memory(text, base if isinstance(base, str) else None)
-        except history.MemoryConflict as e:
-            raise RemoteError("conflict", str(e)) from e
 
 
 def _key(role: str, key_id: str) -> bytes | None:

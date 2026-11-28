@@ -20,8 +20,10 @@ server/
 │   ├── laptops.py          # connected laptops; RemoteUI (the orchestrator's UI, on the laptop)
 │   ├── phone_link.py       # the phone's WebSocket as a Connection
 │   ├── runs.py             # one run at a time, each on its own thread
-│   ├── history.py          # run history and memory as data (served to laptops)
-│   ├── memory.py           # the notes Rigsby keeps between runs
+│   ├── history.py          # run history as data (served to laptops)
+│   ├── memory.py           # the agent's view of the memory (read from / written to a device)
+│   ├── sync.py             # coordinates memory sync between devices (stores nothing)
+│   ├── enrollment.py  profile.py  mail.py   # email sign-in
 │   ├── agent/              # the agent loop
 │   │   ├── claude.py       # Claude Code CLI wrapper (reasoning engine)
 │   │   ├── context.py      # task context, history, run log
@@ -70,8 +72,17 @@ server/
 Paired devices in `config_dir()/server/devices.json` (mode `0600`): one phone (a new one replaces it) and any number of laptops, by `key_id`.
 
 ### `cli.py`
-`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `pair phone [--code | --import pairing.json]`, `pair laptop` (prints a code), `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `city`, `memory`), which configure the server.
+`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `profile [add|remove EMAIL]` (who may sign in), `mail-test EMAIL`, `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `atlas`, `memory`), which configure the server.
 
+### `enrollment.py`, `profile.py`, `mail.py`
+Signing devices in with an emailed code (`WS /ws/enroll`, protocol in `rigsby_core/enroll.py`). The code and the server's ECDH key live only in memory for one connection (10 minutes, 5 tries). Codes go only to emails in `profile.json`; other emails get the same reply and no mail. `RateLimiter` allows one code per email every 30 s, 6 an hour, 40 an hour overall. `mail.py` sends through Resend (`RESEND_API_KEY`, from `no-reply@rigsby.rahulbaradol.in`), or prints codes with `RIGSBY_MAIL=console`.
+
+
+## Memory (`memory.py`, `sync.py`)
+
+The server keeps no memory. Each device holds `memory.md` in a git repository (`rigsby_client/memory_repo.py`).
+- `DeviceMemory` is what the orchestrator gets for a run: `for_prompt()` asks the laptop that started the run (else any online laptop) for `memory.read` before every decision, keeping the last copy only for the run; `add(note)` sends `memory.append` to that laptop, which commits it, then starts a sync. `NoMemory` when there is no device.
+- `MemorySync.announce` (the laptop's `sync.announce`) runs one coordination at a time: `sync.state` from every online laptop, then for a laptop that lacks another's head, `sync.bundle {exclude}` from the other and `sync.apply` on it (up to date, fast-forward, merged, or conflict), until all heads match. Bundles exist only in memory. A device waiting on a conflict neither gives nor receives history until the user resolves it. The phone takes part through its `/memory/*` commands; it only fast-forwards and answers `deferred` to history that diverged from it, so that pair is skipped and a laptop merges instead. The phone connecting starts a sync. An old `memory.md` on the server goes to the first device (`sync.seed`) and is deleted.
 
 ## `rigsby_server/history.py`
 `list_runs`, `read_run`, `screenshot`, `memory_json`, `write_memory(text, base)` (raises `MemoryConflict`). The portal's `LocalBackend` and the server's RPC handlers use it.
@@ -157,3 +168,6 @@ Checks that don't rely on the model's judgement.
 | `test_atlas.py` | `atlas_*` action validation (and that the ride-recording actions are gone), prompt and schema, phone-free runs, navigation by route id, `atlas_plan` origin from Atlas's latest fix (trusted only while a ride records or for 15 minutes), an explicit origin skipping the lookup, and failing cleanly without setup. |
 | `test_safety.py` | Commit buttons need confirmation, navigation doesn't, password fields are blocked. |
 | `test_history.py` | Run history newest first with screenshots, paths outside the run logs refused, memory saves that would overwrite a newer note refused. |
+| `test_enrollment.py` | Against a real server with a fake mailer: an allowed email signs a laptop in and it connects, wrong codes retried then refused, an unknown email gets no mail and cannot sign in, the phone signs in and replaces the old phone, mail problems reported, rate limits, the Resend request. |
+| `test_memory.py` | The agent's memory provider: note helpers, prompt, `remember` (and failing only the step without a device), notes and the previous run reaching the agent, edits applying mid-run. |
+| `test_sync.py` | A real server and two laptops with their own repos: a new laptop gets the history, notes added offline on both merge and converge, a real conflict waits for the user then converges, the server's old memory.md moves to a device and is deleted, the agent reads and writes the memory through the laptop that started the run, the phone's replica lets a new laptop recover the history with every other laptop offline, history that diverged from the phone is merged on a laptop and the phone fast-forwards. |

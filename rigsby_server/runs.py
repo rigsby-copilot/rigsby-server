@@ -23,6 +23,7 @@ from rigsby_core.phone import Phone
 from rigsby_core.models.task import Task, TaskStatus
 from rigsby_server import devices
 from rigsby_server.activity import Activity, LoggedPhone
+from rigsby_server.memory import DeviceMemory
 from rigsby_server.laptops import Laptops, RemoteUI
 from rigsby_server.phone_link import PhoneLink
 
@@ -45,24 +46,25 @@ class Run:
 
 
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
-                         max_steps: int) -> Orchestrator:
+                         max_steps: int, memory=None) -> Orchestrator:
     from rigsby_server.agent.claude import ClaudeCLI
 
     return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
                         slack=SlackConnector.from_config(), github=GitHub.from_config(),
-                        atlas=Atlas.from_config())
+                        atlas=Atlas.from_config(), memory=memory)
 
 
 class Runs:
     def __init__(self, phone_link: PhoneLink, laptops: Laptops, *, model: str | None = None, max_steps: int = 25,
                  make_orchestrator: Callable[..., Orchestrator] = default_orchestrator,
-                 activity: Activity | None = None):
+                 activity: Activity | None = None, sync=None):
         self.phone_link = phone_link
         self.laptops = laptops
         self.model = model
         self.max_steps = max_steps
         self.make_orchestrator = make_orchestrator
         self.activity = activity or Activity()
+        self.sync = sync
         self._lock = threading.Lock()
         self._current: Run | None = None
         self._finished: OrderedDict[str, Run] = OrderedDict()
@@ -102,7 +104,8 @@ class Runs:
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None
             orchestrator = self.make_orchestrator(phone, ui, run.cancel, model=params.get("model") or self.model,
-                                                  max_steps=int(params.get("max_steps") or self.max_steps))
+                                                  max_steps=int(params.get("max_steps") or self.max_steps),
+                                                  memory=DeviceMemory(self.laptops, run.origin, self.sync))
             task = orchestrator.run(run.objective, spoken=bool(params.get("spoken")),
                                     selected_text=params.get("selected_text"), source=params.get("source") or "cli",
                                     previous=params.get("previous"))

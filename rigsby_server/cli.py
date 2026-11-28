@@ -1,24 +1,20 @@
-"""`rigsby-server`: run the Rigsby server and manage what is paired with it and set up on it.
+"""`rigsby-server`: run the Rigsby server and manage who can sign in to it and what is set up on it.
 
     rigsby-server serve                     run the server (phone and laptops connect to it)
-    rigsby-server pair phone                pair the phone (enter the code the phone shows)
-    rigsby-server pair phone --import F     reuse an existing phone pairing (a laptop's pairing.json)
-    rigsby-server pair laptop               show a code to enter with `rigsby connect` on a laptop
-    rigsby-server devices | unpair KEY_ID
-    rigsby-server slack|github|atlas|memory  connectors and notes (they run here, with the agent)
+    rigsby-server profile [add|remove EMAIL] the emails that may sign devices in (codes are emailed)
+    rigsby-server mail-test EMAIL           send a test code, to check the Resend setup
+    rigsby-server devices | unpair KEY_ID   signed-in devices
+    rigsby-server slack|github|atlas        connectors (they run here, with the agent)
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
-import json
 import logging
 import sys
 import time
-from pathlib import Path
 
-from rigsby_core import crypto
 from rigsby_server import devices
 from rigsby_server.app import DEFAULT_PORT, RigsbyServer
 
@@ -26,12 +22,16 @@ from rigsby_server.app import DEFAULT_PORT, RigsbyServer
 def cmd_serve(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.WARNING)
-    phone = devices.phone()
-    laptops = [d for d in devices.load() if d.role == "laptop"]
-    if phone is None:
-        print("No phone paired yet: rigsby-server pair phone")
-    if not laptops:
-        print("No laptop paired yet: rigsby-server pair laptop")
+    from rigsby_server import mail, profile
+
+    if not profile.emails():
+        print("No email can sign in yet: rigsby-server profile add you@example.com")
+    if mail.from_env() is None:
+        print("Sign-in codes cannot be emailed: set RESEND_API_KEY (or RIGSBY_MAIL=console to print them, for testing)")
+    if devices.phone() is None:
+        print("No phone signed in yet: in Rigsby Operator, Sign in with email")
+    if not any(d.role == "laptop" for d in devices.load()):
+        print("No laptop signed in yet: on the laptop, rigsby connect <this server's URL>")
     server = RigsbyServer(args.host, args.port, model=args.model, max_steps=args.max_steps)
     print(f"Rigsby server listening on ws://{args.host}:{args.port} (phone: /ws/phone, laptops: /ws/laptop)")
     try:
@@ -41,40 +41,48 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_pair(args: argparse.Namespace) -> int:
-    if args.role == "phone":
-        if args.import_path:
-            data = json.loads(Path(args.import_path).expanduser().read_text())
-            key = crypto.unb64(data["key_b64"])
-            print(f"Imported the phone key from {args.import_path}.")
-        else:
-            print("On the phone: Rigsby Operator → Pair with server, and enter the code it shows.")
-            code = args.code or getpass.getpass("Pairing code: ")
-            try:
-                print("Deriving key…")
-                key = crypto.derive_key(code)
-            except crypto.PairingCodeError as e:
-                print(e)
-                return 1
-        device = devices.add("phone", key, args.name or "phone")
-        print(f"Phone paired (fingerprint {device.key_id}; it should match the phone). "
-              "It connects once its server URL is set and the operator is running.")
-        return 0
-    code = crypto.generate_code()
-    key = crypto.derive_key(code)
-    device = devices.add("laptop", key, args.name or "laptop")
-    print("On the laptop, run:")
-    print("    rigsby connect <this server's URL>")
-    print(f"and enter this code:  {code}   (fingerprint {device.key_id})")
+def cmd_profile(args: argparse.Namespace) -> int:
+    from rigsby_core.enroll import EnrollError
+    from rigsby_server import profile
+
+    try:
+        if args.action == "add":
+            print(f"{profile.add(args.email)} can now sign devices in.")
+        elif args.action == "remove":
+            print("Removed." if profile.remove(args.email) else "That email is not on the profile.")
+            print("Devices it already signed in stay signed in; remove them with `rigsby-server unpair KEY_ID`.")
+    except EnrollError as e:
+        print(e.message)
+        return 1
+    emails = profile.emails()
+    print("Emails that can sign in: " + (", ".join(emails) if emails else "none yet (rigsby-server profile add EMAIL)"))
+    return 0
+
+
+def cmd_mail_test(args: argparse.Namespace) -> int:
+    from rigsby_core.enroll import new_code
+    from rigsby_server import mail
+
+    mailer = mail.from_env()
+    if mailer is None:
+        print("No mailer: set RESEND_API_KEY (e.g. in /etc/rigsby/env), or RIGSBY_MAIL=console.")
+        return 1
+    try:
+        mailer.send_code(args.email, new_code(), "laptop", 10)
+    except mail.MailError as e:
+        print(f"Not sent: {e}")
+        return 1
+    print(f"Sent a test code to {args.email} (it signs nothing in).")
     return 0
 
 
 def cmd_devices(args: argparse.Namespace) -> int:
     found = devices.load()
     if not found:
-        print("Nothing paired yet: rigsby-server pair phone | laptop")
+        print("No devices yet: sign the phone and laptops in with an emailed code.")
     for d in found:
-        print(f"{d.role:7} {d.key_id}  {d.name:20} paired {time.strftime('%Y-%m-%d %H:%M', time.localtime(d.paired_at))}")
+        when = time.strftime('%Y-%m-%d %H:%M', time.localtime(d.paired_at))
+        print(f"{d.role:7} {d.key_id}  {d.name:20} {d.email or '(pairing code)':28} since {when}")
     return 0
 
 
@@ -221,36 +229,6 @@ def cmd_atlas(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_memory(args: argparse.Namespace) -> int:
-    import os
-    import subprocess
-
-    from rigsby_server import memory
-
-    match args.action:
-        case "add":
-            note = memory.add(" ".join(args.text))
-            print(f"Noted: {note}")
-        case "forget":
-            print(f"Forgot: {memory.forget(args.number)}")
-        case "edit":
-            path = memory.path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-            return subprocess.call([os.environ.get("EDITOR", "open"), str(path)])
-        case "path":
-            print(memory.path())
-        case _:
-            notes = memory.notes()
-            if not notes:
-                print(f"No notes yet. Say \"remember …\" to Rigsby, or: rigsby-server memory add \"…\"  ({memory.path()})")
-            for i, note in enumerate(notes, 1):
-                print(f"{i:3}. {note}")
-    return 0
-
-
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rigsby-server", description="The Rigsby server: the agent your phone and laptop connect to.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -263,16 +241,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-steps", type=int, default=25)
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("pair", help="pair the phone, or show a code to pair a laptop")
-    p.add_argument("role", choices=["phone", "laptop"])
-    p.add_argument("--code", help="the phone's pairing code (prompted if omitted)")
-    p.add_argument("--import", dest="import_path", metavar="PAIRING_JSON",
-                   help="reuse the key from an existing pairing.json (e.g. ~/.config/rigsby/pairing.json)")
-    p.add_argument("--name", help="a name to recognise the device by")
-    p.set_defaults(func=cmd_pair)
+    p = sub.add_parser("profile", help="the emails that may sign devices in")
+    psub = p.add_subparsers(dest="action")
+    psub.add_parser("list", help="show them (default)")
+    for action in ("add", "remove"):
+        pa = psub.add_parser(action, help=f"{action} an email")
+        pa.add_argument("email")
+    p.set_defaults(func=cmd_profile, action=None)
 
-    sub.add_parser("devices", help="list paired devices").set_defaults(func=cmd_devices)
-    p = sub.add_parser("unpair", help="forget a paired device")
+    p = sub.add_parser("mail-test", help="email a test sign-in code (checks RESEND_API_KEY and the sender domain)")
+    p.add_argument("email")
+    p.set_defaults(func=cmd_mail_test)
+
+    sub.add_parser("devices", help="list signed-in devices").set_defaults(func=cmd_devices)
+    p = sub.add_parser("unpair", help="sign a device out (forget its key)")
     p.add_argument("key_id")
     p.set_defaults(func=cmd_unpair)
 
@@ -304,16 +286,6 @@ def build_parser() -> argparse.ArgumentParser:
     csub.add_parser("disable", help="turn Atlas off")
     p.set_defaults(func=cmd_atlas)
 
-    p = sub.add_parser("memory", help="notes Rigsby keeps between runs")
-    msub = p.add_subparsers(dest="action")
-    msub.add_parser("list", help="show the notes (default)")
-    m = msub.add_parser("add", help="add a note")
-    m.add_argument("text", nargs="+")
-    m = msub.add_parser("forget", help="remove a note by its number")
-    m.add_argument("number", type=int)
-    msub.add_parser("edit", help="open the memory file in $EDITOR")
-    msub.add_parser("path", help="print where the memory file is")
-    p.set_defaults(func=cmd_memory)
     return parser
 
 

@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Protocol
 
-from rigsby_server import memory
+from rigsby_server.memory import MemoryUnavailable, NoMemory
 from rigsby_core.connection import CommandError, OperatorError
 from rigsby_core.phone import Phone
 from rigsby_core.models.action import (Action, ATLAS_ACTIONS, GITHUB_ACTIONS, NEEDS_PHONE, SLACK_ACTIONS, ActionValidationError)
@@ -94,8 +94,11 @@ class Orchestrator:
         slack: SlackConnector | None = None,
         github: GitHub | None = None,
         atlas: Atlas | None = None,
+        memory=None,
     ):
         self.phone = phone
+        # Where the user's notes come from and go to (on the server: their devices, see memory.py).
+        self.memory = memory or NoMemory()
         self.reasoner = reasoner
         self.ui = ui
         self.max_steps = max_steps
@@ -116,7 +119,7 @@ class Orchestrator:
     def run(self, objective: str, spoken: bool = False, selected_text: str | None = None,
             source: str = "cli", previous: str | None = None) -> Task:
         task = Task(objective=objective, max_steps=self.max_steps, selected_text=selected_text, source=source,
-                    memory=memory.for_prompt())
+                    memory=self.memory.for_prompt())
         # A Slack task usually needs no phone: start without it and connect only if the model asks.
         self.phone_active = not (
             (self.slack is not None and _MENTIONS_SLACK.search(objective))
@@ -124,8 +127,8 @@ class Orchestrator:
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
         )
         if self.phone_active and self.phone is None:
-            task.finish(TaskStatus.FAILED, "No phone is paired with the Rigsby server yet. "
-                                           "Run on the server: rigsby-server pair phone")
+            task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
+                                           "In Rigsby Operator: Sign in with email")
             return task
         device = None
         if self.phone_active:
@@ -278,10 +281,10 @@ class Orchestrator:
 
             if action.type == "remember":
                 try:
-                    note = memory.add(action["note"])
+                    note = self.memory.add(action["note"])
                     step.result = StepResult(True, f"saved to memory: {note}")
                     self.ui.info(f"Noted: {note}")
-                except (OSError, ValueError) as e:
+                except (OSError, ValueError, MemoryUnavailable) as e:
                     step.result = StepResult(False, f"could not save the note: {e}")
                 ctx.add_step(step)
                 self.ui.result(step)
@@ -423,8 +426,8 @@ class Orchestrator:
 
     def _activate_phone(self, ctx: TaskContext) -> None:
         if self.phone is None:
-            raise PhoneUnavailable("This task needs the phone, but no phone is paired with the Rigsby server "
-                                   "(rigsby-server pair phone).")
+            raise PhoneUnavailable("This task needs the phone, but no phone is signed in to the Rigsby server "
+                                   "(in Rigsby Operator: Sign in with email).")
         device = self.phone.device_info()
         if not device.accessibility_connected:
             raise PhoneUnavailable("The Rigsby accessibility service is not enabled on the phone.")
@@ -594,7 +597,7 @@ class Orchestrator:
             content = planner.build_user_content(ctx, obs)
             try:
                 # Read the notes every time so edits apply immediately, even mid-run.
-                ctx.task.memory = memory.for_prompt()
+                ctx.task.memory = self.memory.for_prompt()
                 prompt = planner.system_prompt(
                     ctx.task.memory, slack=self.slack is not None, github=self.github is not None,
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",

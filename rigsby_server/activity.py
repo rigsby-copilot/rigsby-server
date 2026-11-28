@@ -38,6 +38,10 @@ PHONE_COMMANDS = {
     "/input/text": "type text",
     "/app/list": "list its apps",
     "/app/launch": "open an app",
+    "/memory/state": "check its copy of the memory",
+    "/memory/bundle": "send its memory history",
+    "/memory/apply": "update its copy of the memory",
+    "/memory/read": "read the memory",
 }
 
 ACTIONS = {
@@ -60,8 +64,6 @@ LAPTOP_REQUESTS = {
     "runs.list": "looked at the run history",
     "runs.get": "looked at a past run",
     "runs.screenshot": "looked at a past run",
-    "memory.get": "read Rigsby's notes",
-    "memory.put": "updated Rigsby's notes",
 }
 # Frequent polling, not worth a line: status, run.status. phone.call is logged by the phone command.
 
@@ -110,6 +112,18 @@ class Activity:
 
     def refused(self, role: str) -> None:
         self.add("Server", f"refused a {_role(role).lower()} connection (failed authentication)")
+
+    def signed_in(self, role: str) -> None:
+        self.add(_role(role), "signed in with an emailed code")
+
+    def sign_in_refused(self, role: str) -> None:
+        self.add("Server", f"refused a {_role(role).lower()} sign-in (wrong code)")
+
+    def memory_synced(self, how: str) -> None:
+        self.add("Server", "synced the memory between devices" + (" (merged)" if how == "merged" else ""))
+
+    def memory_conflict(self) -> None:
+        self.add("Server", "found a memory conflict for the user to resolve")
 
     def laptop_request(self, method: str, params: dict[str, Any] | None = None) -> None:
         text = LAPTOP_REQUESTS.get(method)
