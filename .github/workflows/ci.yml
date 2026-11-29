@@ -1,6 +1,6 @@
 # Tests on every pull request and push to main (the end-to-end tests drive a real laptop app from
-# rigsby-cli); on a version tag (v0.3.0), builds the package and publishes it to PyPI with trusted
-# publishing (no API token stored here).
+# rigsby-cli); on a version tag (v0.3.0), builds the package and publishes it to PyPI with the pypi
+# environment's API token.
 name: CI
 
 on:
@@ -50,11 +50,13 @@ jobs:
     environment:
       name: pypi
       url: https://pypi.org/project/rigsby-server/
-    permissions:
-      id-token: write   # trusted publishing
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
+      # PYPI_API_TOKEN is a secret of the `pypi` environment (a release waits for a reviewer's approval).
+      # Trusted publishing doesn't match this organization's OIDC subject format (repo:owner@id/repo@id).
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
