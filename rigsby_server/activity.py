@@ -70,7 +70,8 @@ LAPTOP_REQUESTS = {
 }
 # Frequent polling, not worth a line: status, run.status. phone.call is logged by the phone command.
 
-RUN_SOURCES = {"cli": "from the terminal", "voice": "by voice", "portal": "from the portal", "trigger": "from a trigger"}
+RUN_SOURCES = {"cli": "from the terminal", "voice": "by voice", "portal": "from the portal", "trigger": "from a trigger",
+               "room_request": "for someone's request in a room"}
 
 RUN_ENDINGS = {
     "completed": "finished",
