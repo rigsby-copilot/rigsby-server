@@ -23,13 +23,14 @@ from typing import Any, Callable
 from rigsby_core import config, crypto
 from rigsby_core.channel import Peer, RemoteError
 from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
-from rigsby_server import devices, history, profile
+from rigsby_server import devices, profile
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.clipboard import Clipboard
 from rigsby_server.jobs import JobRelay, laptop_name
 from rigsby_server.laptops import Laptops
 from rigsby_server.phone_link import PhoneLink
 from rigsby_server.phone_voice import PhoneAsker, PhoneVoice
+from rigsby_server.run_relay import RunRelay
 from rigsby_server.runs import Runs
 from rigsby_server.sync import MemorySync
 
@@ -39,7 +40,7 @@ LEGACY = ""  # devices signed in before profiles (no email)
 
 
 def profile_dir(email: str) -> str:
-    """A folder name for a profile's files (its runs): stable, and doesn't reveal the email."""
+    """The folder name older servers used for a profile's runs: stable, and doesn't reveal the email."""
     return hashlib.sha256(email.encode()).hexdigest()[:16]
 
 
@@ -56,7 +57,8 @@ class ProfileHub:
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
                          make_orchestrator=make_orchestrator, activity=activity, sync=self.sync)
         self.runs.email = email
-        self.runs.run_root = None if email == LEGACY else self.run_root
+        self.run_relay = RunRelay(self.laptops, legacy_root=lambda: self.legacy_run_root)
+        self.runs.relay = self.run_relay
         self.clipboard = Clipboard(self.laptops, self.phone, activity, email=email)
         self.jobs = JobRelay(self.laptops, self.phone, activity, email=email)
         self.runs.jobs = self.jobs
@@ -69,13 +71,11 @@ class ProfileHub:
     # --- who -------------------------------------------------------------------------------------
 
     @property
-    def run_root(self) -> Path:
+    def legacy_run_root(self) -> Path:
+        """Where older servers wrote this profile's runs. This server writes none; run_relay.py hands
+        what is there to the profile's laptops and deletes it."""
         root = config.runs_dir()
         return root if self.email == LEGACY else root / "profiles" / profile_dir(self.email)
-
-    def history_roots(self) -> list[Path]:
-        """Where this profile's run history is: its own folder."""
-        return [self.run_root]
 
     # --- connections -----------------------------------------------------------------------------
 
@@ -113,9 +113,11 @@ class ProfileHub:
             "run.cancel": lambda p: self.runs.cancel(str(p.get("run_id", ""))),
             "run.status": lambda p: self.runs.status(str(p.get("run_id", ""))),
             "phone.call": self._phone_call,
-            "runs.list": lambda p: history.list_runs(int(p.get("limit") or history.MAX_RUNS), roots=self.history_roots()),
-            "runs.get": lambda p: history.read_run(str(p.get("id", "")), roots=self.history_roots()),
-            "runs.screenshot": self._screenshot,
+            # Run history lives on the laptops now (run_relay.py); older laptops asking here get none.
+            "runs.list": lambda p: [],
+            "runs.get": lambda p: None,
+            "runs.screenshot": lambda p: None,
+            "runs.sync": lambda p: self.run_relay.sync(key_id),
             "sync.announce": lambda p: self.sync.announce(key_id, p),
             "clip.send": lambda p: self.clipboard.from_laptop(key_id, p),
             "jobs.create": lambda p: self.jobs.create(p, created_by=laptop_name(key_id), requester=key_id),
@@ -172,10 +174,6 @@ class ProfileHub:
             meta, data = result
             return {"meta": meta, "data_b64": crypto.b64(data)}
         return {"data": result}
-
-    def _screenshot(self, p: dict[str, Any]) -> dict[str, Any] | None:
-        data = history.screenshot(str(p.get("id", "")), str(p.get("name", "")), roots=self.history_roots())
-        return None if data is None else {"data_b64": crypto.b64(data)}
 
     def close(self) -> None:
         self.phone.close()

@@ -13,7 +13,7 @@ from rigsby_client.jobs import LaptopJobs
 from rigsby_client.memory_repo import MemoryRepo
 from rigsby_client.memory_sync import announce
 from rigsby_client.server_link import ServerLink, ServerSettings
-from rigsby_server import devices, history, profile
+from rigsby_server import devices, profile
 from tests.test_server import PHONE_KEY, FakeOperator, start_server, url, wait_for
 
 ASHA_LAPTOP = crypto.derive_key("ABCD-EFGH-JKMN")
@@ -113,7 +113,7 @@ ASHA_KEYS = {"slack": {"user_token": "xoxp-asha-1111-secret", "bot_token": "xoxb
              "github": {"token": "asha-token"}}
 
 
-def test_runs_history_and_connectors_are_per_profile(home):
+def test_runs_and_connectors_are_per_profile_and_nothing_is_kept(home):
     seen = []
     server = start_server(make_orchestrator=lambda phone, ui, cancel, **kw: seen.append(kw) or Agent(kw))
     asha, ben = link(server, ASHA_LAPTOP), link(server, BEN_LAPTOP)
@@ -123,29 +123,14 @@ def test_runs_history_and_connectors_are_per_profile(home):
     b = ben.request("run.start", {"objective": "ben's"})
     assert a["run_id"] != b["run_id"]
     assert wait_for(lambda: len(seen) == 2)
-    by_root = {str(kw["run_root"]): kw for kw in seen}
-    assert len(by_root) == 2 and all("profiles" in root for root in by_root)
     # Each run borrows only its own profile's keys, from its own laptops.
-    keys = {str(kw["run_root"]) == str(server.profile(ASHA).run_root): kw.get("keys") for kw in seen}
-    assert keys == {True: ASHA_KEYS, False: None}
+    assert sorted(str(kw.get("keys")) for kw in seen) == sorted([str(ASHA_KEYS), "None"])
+    assert all("run_root" not in kw for kw in seen)
     assert "connectors" not in ben.request("status")
-    # History: each sees only its own folder.
-    ben_root = server.profile(BEN).run_root
-    (ben_root / "20261129-101010").mkdir(parents=True)
-    (ben_root / "20261129-101010" / "task.json").write_text(json.dumps({"objective": "ben's run"}))
-    assert [r["id"] for r in ben.request("runs.list", {})] == ["20261129-101010"]
-    assert asha.request("runs.list", {}) == []
-    assert asha.request("runs.get", {"id": "20261129-101010"}) is None
-    asha.close(); ben.close(); server.stop()
-
-
-def test_no_profile_sees_the_runs_from_before_profiles(home):
-    root = history.config.runs_dir() / "20251101-090000"
-    root.mkdir(parents=True)
-    (root / "task.json").write_text(json.dumps({"objective": "old run"}))
-    server = start_server()
-    asha, ben = link(server, ASHA_LAPTOP), link(server, BEN_LAPTOP)
-    assert asha.request("runs.list", {}) == [] and ben.request("runs.list", {}) == []
+    # The server keeps no run history: it lives on the laptops (run_relay.py).
+    assert asha.request("runs.list", {}) == [] and ben.request("runs.get", {"id": "20261129-101010"}) is None
+    from rigsby_core import config
+    assert not config.runs_dir().exists() or not any(config.runs_dir().rglob("task.json"))
     asha.close(); ben.close(); server.stop()
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import threading
 import time
@@ -110,10 +111,10 @@ class Orchestrator:
         atlas: Atlas | None = None,
         memory=None,
         jobs=None,
-        run_root=None,
     ):
         self.phone = phone
-        self.run_root = run_root  # where this run's log and screenshots go (a profile's folder)
+        # The last run's context (task + in-memory screenshots), for the relay to the laptops (run_relay.py).
+        self.last_context: TaskContext | None = None
         # Where the user's notes come from and go to (on the server: their devices, see memory.py).
         self.memory = memory or NoMemory()
         self.reasoner = reasoner
@@ -163,7 +164,8 @@ class Orchestrator:
             if not device.accessibility_connected:
                 task.finish(TaskStatus.FAILED, "The Rigsby accessibility service is not enabled on the phone.")
                 return task
-        ctx = TaskContext(task, device, self.run_root)
+        ctx = TaskContext(task, device)
+        self.last_context = ctx
         if spoken:
             ctx.note(
                 "The objective was spoken and transcribed automatically, so words (especially app, product "
@@ -172,11 +174,9 @@ class Orchestrator:
             )
         if previous:
             ctx.note(f"The previous run, in case the user refers to it ('that', 'last time'): {previous}")
-        self.reasoner.workdir = ctx.run_dir
-        self.ui.info(f"Run log: {ctx.run_dir}")
+        self.ui.info(f"Run log: {ctx.run_id}")
         if self.phone_active and _ONLY_LOCK.match(objective.strip()):
             self._lock_directly(ctx)
-            ctx.save()
             return task
         try:
             self._loop(ctx)
@@ -197,7 +197,6 @@ class Orchestrator:
             for connector in (self.slack, self.github, self.atlas):
                 if connector is not None:
                     connector.close()
-        ctx.save()
         return task
 
     def _loop(self, ctx: TaskContext) -> None:
@@ -540,7 +539,7 @@ class Orchestrator:
             return
 
         if state.get("pattern_saved") and not state.get("pattern_paused") and not self.dry_run:
-            if self.ui.confirm("unlock the phone's lock screen with your saved pattern", ["the phone is locked"]):
+            if self._approve_pattern("unlock the phone's lock screen with your saved pattern", ["the phone is locked"]):
                 try:
                     self.phone.unlock()
                     ctx.note("The phone was locked; it was unlocked with the saved pattern (user approved).")
@@ -556,6 +555,14 @@ class Orchestrator:
             raise UserDidNotAct(f"The phone stayed locked for {USER_WAIT_SECONDS:.0f}s.")
         ctx.note("The phone was locked; the user unlocked it.")
         time.sleep(DEFAULT_SETTLE)
+
+    def _approve_pattern(self, action: str, reasons: list[str]) -> bool:
+        """Drawing the saved pattern: approved with the user's fingerprint on the laptop where it has a
+        reader (RemoteUI passes biometric=True), else with a click."""
+        confirm = self.ui.confirm
+        if "biometric" in inspect.signature(confirm).parameters:
+            return confirm(action, reasons, biometric=True)
+        return confirm(action, reasons)
 
     def settle(self, action_type: str) -> None:
         """Wait until the screen has settled after an action (or its maximum wait)."""
@@ -574,8 +581,8 @@ class Orchestrator:
             previous = current
 
     def _answer_app_prompt(self, ctx: TaskContext, state: dict) -> None:
-        """An app's own unlock prompt is showing. Only for apps the user allow-listed on the phone,
-        and only with approval each time; otherwise the model sees the prompt and waits for the user."""
+        """An app's own unlock prompt is showing: offer the saved pattern, approved each time (with the
+        user's fingerprint on the laptop); declined, the model sees the prompt and waits for the user."""
         app = state.get("app_prompt")
         if not app:
             self._declined_app_prompt = None
@@ -583,7 +590,6 @@ class Orchestrator:
         why_not = (
             "no unlock pattern is saved in the Rigsby app" if not state.get("pattern_saved")
             else "pattern unlock is paused after a failed attempt (set the pattern again)" if state.get("pattern_paused")
-            else f"{app} is not on the phone's 'Apps allowed to use the pattern' list" if not state.get("app_prompt_allowed")
             else None
         )
         if why_not:
@@ -593,9 +599,9 @@ class Orchestrator:
             return
         if self.dry_run or self._declined_app_prompt == app:
             return
-        if not self.ui.confirm(
+        if not self._approve_pattern(
             f"enter your saved pattern in {app}'s unlock prompt",
-            [f"{app} is asking for your screen lock, and it is on the phone's allowed list"],
+            [f"{app} is asking for your screen lock"],
         ):
             self._declined_app_prompt = app
             return
@@ -607,7 +613,7 @@ class Orchestrator:
             self.ui.info(f"Could not enter the pattern in {app}: {e.message}")
 
     def _user_acted(self, ctx: TaskContext, before: tuple | None) -> bool:
-        """While waiting: an allowed app's unlock prompt often appears a moment after the app
+        """While waiting: an app's unlock prompt often appears a moment after the app
         opens, so keep offering the saved pattern; then check whether the screen changed."""
         try:
             state = self.phone.lock_state()

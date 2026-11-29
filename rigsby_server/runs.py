@@ -123,7 +123,7 @@ def connector_keys(laptops: Laptops, origin: str | None) -> dict[str, Any]:
 
 
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
-                         max_steps: int, memory=None, jobs=None, run_root=None,
+                         max_steps: int, memory=None, jobs=None,
                          keys: dict[str, Any] | None = None) -> Orchestrator:
     """`keys`: the profile's own connector keys for this run (connector_keys), kept only in memory."""
     from rigsby_server.agent.claude import ClaudeCLI
@@ -132,8 +132,7 @@ def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Ev
     return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
                         slack=SlackConnector.from_keys(keys.get("slack")),
                         github=GitHub.from_keys(keys.get("github")),
-                        atlas=Atlas.from_keys(keys.get("atlas")), memory=memory, jobs=jobs,
-                        run_root=run_root)
+                        atlas=Atlas.from_keys(keys.get("atlas")), memory=memory, jobs=jobs)
 
 
 class Runs:
@@ -150,8 +149,8 @@ class Runs:
         self.jobs = None  # the JobRelay (jobs.py), set by the server: runs may hand work to Claude Code
         self.phone_asker = None  # phone_voice.PhoneAsker: a run started on the phone asks there
         self.on_finished: Callable[[Run], None] | None = None  # e.g. tell the phone how its voice command ended
-        self.email = ""            # the profile (profiles.py): its phone and run folder
-        self.run_root = None       # where its runs are written (None: the default runs folder)
+        self.email = ""            # the profile (profiles.py): its phone
+        self.relay = None          # run_relay.RunRelay: hands each finished run to the laptops (nothing kept here)
         self.memory_extra = None   # adds to what a run reads from memory (rooms: the rooms' notes)
         self._lock = threading.Lock()
         self._current: Run | None = None
@@ -194,8 +193,6 @@ class Runs:
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone(self.email) is not None else None
             extra = {"jobs": RunJobs(self.jobs, run.origin)} if self.jobs is not None else {}
-            if self.run_root is not None:
-                extra["run_root"] = self.run_root
             keys = connector_keys(self.laptops, None if run.origin == PHONE_ORIGIN else run.origin)
             if keys:
                 extra["keys"] = keys
@@ -205,6 +202,9 @@ class Runs:
             task = orchestrator.run(run.objective, spoken=bool(params.get("spoken")),
                                     selected_text=params.get("selected_text"), source=params.get("source") or "cli",
                                     previous=params.get("previous"))
+            ctx = getattr(orchestrator, "last_context", None)
+            if ctx is not None and self.relay is not None:
+                self.relay.deliver(ctx.run_id, task.to_json(), ctx.screenshots)
         except Exception as e:  # noqa: BLE001 - always report an end to the laptop
             task = Task(objective=run.objective, max_steps=self.max_steps)
             task.finish(TaskStatus.FAILED, f"Rigsby hit an error: {type(e).__name__}: {e}")

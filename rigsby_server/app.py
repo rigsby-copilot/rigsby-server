@@ -17,7 +17,8 @@ Requests a laptop may make:
     run.start {objective, spoken?, selected_text?, source?, previous?, model?, max_steps?} -> {run_id}
     run.cancel {run_id}      run.status {run_id}
     phone.call {path, payload?, binary?, retries?, timeout?} -> {data} | {meta, data_b64}
-    runs.list {limit?}   runs.get {id}   runs.screenshot {id, name}
+    runs.sync                this laptop connected: copy run history between it and the other laptops (run_relay.py)
+    runs.list / runs.get / runs.screenshot   answer nothing: run history is on the laptops
     sync.announce            this laptop's memory changed or it connected: sync the devices (sync.py)
     clip.send {text}         share text with the other devices' clipboards (clipboard.py)
     jobs.create {prompt, laptop?, folder?, run_at?}   jobs.list   jobs.cancel {id}   (jobs.py)

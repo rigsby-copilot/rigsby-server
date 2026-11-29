@@ -15,10 +15,12 @@ rigsby-server serve
 ```
 
 Whoever runs a server is responsible for it. Every run uses the Claude account logged in to Claude Code on
-the server, so check Anthropic's terms before letting other people use yours. The server keeps a log
-of every run (the task, each step and screenshots of the phone) under `~/.local/share/rigsby/runs`, and the
-people who sign in trust you with that and with their notes and rooms passing through, so tell them what
-you keep (see `rigsby-server --help` for the allowlist of who may sign in). Sign-in
+the server, so check Anthropic's terms before letting other people use yours. The server is a relay: it
+keeps no runs, screenshots, notes or room contents. A run's steps and screenshots are held in memory while
+it runs, then handed to the profile's laptops, which keep the history and sync it between themselves
+through the server. What it stores on disk is the signed-in devices' keys and the allowlist (to know who
+may connect), a hash of each room ID (so IDs stay unique), and its logs. The people who sign in still trust you
+with what passes through, so tell them (see `rigsby-server --help` for the allowlist of who may sign in). Sign-in
 codes are emailed through Resend, from `RIGSBY_MAIL_FROM` (a domain you have verified there).
 
 To deploy it (nginx, TLS and systemd), see

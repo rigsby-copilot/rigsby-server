@@ -1,13 +1,12 @@
-"""Task context: the task record, what the model needs to know about earlier steps,
-and the on-disk run log (screenshots + task.json) for every run."""
+"""Task context: the task record and what the model needs to know about earlier steps.
+
+Nothing is written to disk: the server only relays. The run's screenshots are kept in memory while it
+runs, then handed to the profile's laptops with the task (run_relay.py) and dropped."""
 
 from __future__ import annotations
 
-import json
 import time
-from pathlib import Path
 
-from rigsby_core.config import runs_dir
 from rigsby_core.models.observation import DeviceInfo
 from rigsby_core.models.task import Step, Task
 
@@ -15,11 +14,11 @@ HISTORY_WINDOW = 15
 
 
 class TaskContext:
-    def __init__(self, task: Task, device: DeviceInfo | None, run_root: Path | None = None):
+    def __init__(self, task: Task, device: DeviceInfo | None):
         self.task = task
         self.device = device
-        self.run_dir = (run_root or runs_dir()) / time.strftime("%Y%m%d-%H%M%S")
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.run_id = time.strftime("%Y%m%d-%H%M%S")  # the run's name in the laptops' history
+        self.screenshots: dict[str, bytes] = {}       # step_NN.png -> PNG, in memory only
 
     @property
     def device_line(self) -> str:
@@ -30,11 +29,9 @@ class TaskContext:
 
     def add_step(self, step: Step) -> None:
         self.task.steps.append(step)
-        self.save()
 
     def note(self, text: str) -> None:
         self.task.notes.append(f"(before step {len(self.task.steps) + 1}) {text}")
-        self.save()
 
     def render_history(self) -> str:
         steps = self.task.steps
@@ -56,10 +53,7 @@ class TaskContext:
             lines.extend(f"- {n}" for n in self.task.notes[-10:])
         return "\n".join(lines)
 
-    def save_screenshot(self, step_index: int, png: bytes) -> Path:
-        path = self.run_dir / f"step_{step_index:02d}.png"
-        path.write_bytes(png)
-        return path
-
-    def save(self) -> None:
-        (self.run_dir / "task.json").write_text(json.dumps(self.task.to_json(), indent=2))
+    def save_screenshot(self, step_index: int, png: bytes) -> str:
+        name = f"step_{step_index:02d}.png"
+        self.screenshots[name] = png
+        return name

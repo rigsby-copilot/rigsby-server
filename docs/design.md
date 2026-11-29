@@ -1,6 +1,6 @@
 # Rigsby server (`server/`, package `rigsby_server`)
 
-`rigsby-server` is the agent. It holds the phone's WebSocket, looks at the phone's screen (UI tree plus an optional screenshot), asks Claude for the next action through the Claude Code CLI, checks that action with safety rules and sends it to the phone. It also runs the Slack, GitHub and Atlas connectors with keys each profile lends from its laptops for a run, keeps memory and run logs, and publishes a redacted activity log. It runs on EC2 behind nginx (see `deploy/`), or on the laptop while testing.
+`rigsby-server` is the agent. It holds the phone's WebSocket, looks at the phone's screen (UI tree plus an optional screenshot), asks Claude for the next action through the Claude Code CLI, checks that action with safety rules and sends it to the phone. It also runs the Slack, GitHub and Atlas connectors with keys each profile lends from its laptops for a run, relays memory and run history between the devices (keeping neither), and publishes a redacted activity log. It runs on EC2 behind nginx (see `deploy/`), or on the laptop while testing.
 
 - **Install:** `python3 install.py server` (puts `rigsby-server` on the PATH; optionally a systemd service)
 - **Entry point:** `rigsby-server = rigsby_server.cli:main`
@@ -26,7 +26,7 @@ server/
 │   ├── enrollment.py  profile.py  mail.py   # email sign-in
 │   ├── agent/              # the agent loop
 │   │   ├── claude.py       # Claude Code CLI wrapper (reasoning engine)
-│   │   ├── context.py      # task context, history, run log
+│   │   ├── context.py      # task context and step history (in memory)
 │   │   ├── executor.py     # Action -> phone calls
 │   │   ├── orchestrator.py # observe -> decide -> validate -> confirm -> execute
 │   │   ├── planner.py      # system prompt, JSON schema, prompt building
@@ -45,9 +45,9 @@ server/
    - calls `decide`, which uses `planner.build_user_content` and `ClaudeCLI.decide`, then `planner.parse_decision`. It retries up to 3 times on invalid output.
    - handles `done`, `fail`, `ask_user`, `wait_for_user` and `find_app` without touching the phone.
    - otherwise runs `safety.blocked_reason` and `safety.confirmation_reason`, asks the user if the action is sensitive, then calls `Executor.execute`.
-   - records the step in `TaskContext` (`task.json` plus screenshots in the server's run directory) and waits a short settle time.
+   - records the step in `TaskContext` (in memory: the task and the screenshots it took; nothing is written to disk) and waits a short settle time.
 4. `RemoteUI` turns the orchestrator's UI calls into channel messages: `ui.info`, `ui.decision`, `ui.result` events to every laptop, and `ui.confirm` / `ui.ask` requests to the laptop that started the run (or any laptop if it is gone). An open question is asked again if the laptop reconnects, until answered, timed out (declined) or stopped.
-5. The run stops on `done`/`fail`, after 4 consecutive failures, at the step limit, on `run.cancel` (Stop or Ctrl-C on the laptop), or when the phone or reasoning engine fails. `run.finished` carries the final task; a laptop that missed it asks with `run.status`.
+5. The run stops on `done`/`fail`, after 4 consecutive failures, at the step limit, on `run.cancel` (Stop or Ctrl-C on the laptop), or when the phone or reasoning engine fails. `run.finished` carries the final task; a laptop that missed it asks with `run.status`. Then `run_relay.py` hands the task and its screenshots to every connected laptop of the profile (`runs.store`, `runs.shot`) and drops them; a laptop that was offline catches up from another laptop when it connects (`runs.sync`). The server keeps no run history, and run folders written by older servers are handed to a laptop and deleted.
 
 ---
 
@@ -57,7 +57,7 @@ server/
 ## `rigsby_server/`
 
 ### `app.py`
-`RigsbyServer` on `websockets`' threaded server. `GET /activity.json?after=SEQ` (no auth) is the redacted public activity log from `server/activity.py`: lines built only from fixed phrases chosen by event kind (request method, phone command path, action type, task status), never from request content; repeats within 30 s fold into a count; in memory, last 300 events. The static page that shows it is `deploy/activity/index.html`, served by nginx. `GET /health` (no auth) for nginx and monitoring; `WS /ws/phone` and `WS /ws/laptop`, each starting with `handshake.server_side`. Phones go to `PhoneLink.serve`; laptops get a `channel.Peer` with these handlers: `status`, `run.start`, `run.cancel`, `run.status`, `phone.call` (errors mapped to `unreachable`/`command`/`auth`/`operator`), `runs.list`, `runs.get`, `runs.screenshot`, `memory.get`, `memory.put` (`conflict` when the file changed). Max message 32 MiB (screenshots); pings every 25 s.
+`RigsbyServer` on `websockets`' threaded server. `GET /activity.json?after=SEQ` (no auth) is the redacted public activity log from `server/activity.py`: lines built only from fixed phrases chosen by event kind (request method, phone command path, action type, task status), never from request content; repeats within 30 s fold into a count; in memory, last 300 events. The static page that shows it is `deploy/activity/index.html`, served by nginx. `GET /health` (no auth) for nginx and monitoring; `WS /ws/phone` and `WS /ws/laptop`, each starting with `handshake.server_side`. Phones go to `PhoneLink.serve`; laptops get a `channel.Peer` with these handlers: `status`, `run.start`, `run.cancel`, `run.status`, `phone.call` (errors mapped to `unreachable`/`command`/`auth`/`operator`), `runs.sync` (run history between laptops; `runs.list/get/screenshot` answer nothing now), `memory.get`, `memory.put` (`conflict` when the file changed). Max message 32 MiB (screenshots); pings every 25 s.
 
 ### `phone_link.py`
 `PhoneLink` implements `Connection` over the phone's socket. A newer phone connection replaces the old one (closed with 4001). Each command is `seal_command(...)` plus `id` and `path`; replies are matched by id, each with its own timeout (default 20 s). With no phone connected, a command fails at once with `OperatorUnreachable`; a disconnect fails all pending commands. Binary replies arrive as `u16 id_len || id || nonce || ct`.
@@ -222,7 +222,7 @@ Checks that don't rely on the model's judgement.
 | `test_orchestrator.py` | Opening an app, ambiguous apps, declined and approved purchases, coordinate scaling, secure screens, screenshot policy, step and failure limits, retries, lock and pattern flows, `wait_for_user`, app-prompt allow-list, late prompts, Stop while Claude is thinking, the note on spoken (transcribed) objectives. |
 | `test_atlas.py` | `atlas_*` action validation (and that the ride-recording actions are gone), prompt and schema, phone-free runs, navigation by route id, `atlas_plan` origin from Atlas's latest fix (trusted only while a ride records or for 15 minutes), an explicit origin skipping the lookup, and failing cleanly without setup. |
 | `test_safety.py` | Commit buttons need confirmation, navigation doesn't, password fields are blocked. |
-| `test_history.py` | Run history newest first with screenshots, paths outside the run logs refused, memory saves that would overwrite a newer note refused. |
+| `test_run_relay.py` | A finished run goes to every connected laptop; an offline laptop catches up both ways; old server runs are handed over then deleted; the task context writes nothing. |
 | `test_enrollment.py` | Against a real server with a fake mailer: an allowed email signs a laptop in and it connects, wrong codes retried then refused, an unknown email gets no mail and cannot sign in, the phone signs in and replaces the old phone, mail problems reported, rate limits, the Resend request. |
 | `test_memory.py` | The agent's memory provider: note helpers, prompt, `remember` (and failing only the step without a device), notes and the previous run reaching the agent, edits applying mid-run. |
 | `test_sync.py` | A real server and two laptops with their own repos: a new laptop gets the history, notes added offline on both merge and converge, a real conflict waits for the user then converges, the server's old memory.md moves to a device and is deleted, the agent reads and writes the memory through the laptop that started the run, the phone's replica lets a new laptop recover the history with every other laptop offline, history that diverged from the phone is merged on a laptop and the phone fast-forwards. |
