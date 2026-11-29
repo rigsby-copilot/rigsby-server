@@ -1,10 +1,30 @@
 [project]
 name = "rigsby-server"
-version = "0.2.0"
+version = "0.3.0"
 description = "Rigsby server: the agent that drives the phone (through Rigsby Operator) for connected laptops"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Rahul Baradol" }]
+keywords = ["rigsby", "agent", "server", "android", "automation", "claude"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: No Input/Output (Daemon)",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 requires-python = ">=3.10"
 dependencies = [
-    "rigsby-core",
+    "rigsby-core>=0.3,<0.4",
     "httpx>=0.27",
     "websockets>=13",
 ]
@@ -14,14 +34,19 @@ rigsby-server = "rigsby_server.cli:main"
 
 [dependency-groups]
 # The end-to-end tests drive a real server with the real laptop client.
-dev = ["pytest>=8", "rigsby-client"]
+dev = ["pytest>=8", "rigsby"]
+
+[project.urls]
+Homepage = "https://github.com/Rahul-Baradol/rigsby"
+Source = "https://github.com/Rahul-Baradol/rigsby"
+Issues = "https://github.com/Rahul-Baradol/rigsby/issues"
 
 [tool.uv.sources]
 rigsby-core = { workspace = true }
-rigsby-client = { workspace = true }
+rigsby = { workspace = true }
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
