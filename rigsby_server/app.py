@@ -93,6 +93,8 @@ class RigsbyServer:
             self.voice.from_phone()
         elif name == "jobs":
             self.jobs.to_phone()
+        elif name == "job_action":
+            self.jobs.from_phone()
         elif name == "answer":
             self.phone_asker.answered()
 
