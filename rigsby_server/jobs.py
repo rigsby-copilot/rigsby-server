@@ -15,7 +15,7 @@ online, so jobs on a laptop that is offline don't show until it is back.
     phone  -> server   {"type": "event", "name": "jobs"}                "show me the jobs"
     server -> phone    /jobs/state {jobs, laptops}
     phone  -> server   {"type": "event", "name": "job_action"}          "I want to start or cancel a job"
-    server -> phone    /jobs/outbox -> {action: "create", prompt, laptop?, when?, folder?} | {action: "cancel", id}
+    server -> phone    /jobs/outbox -> {action: "cancel", id}   (the phone views and cancels; jobs start by a command)
     server -> phone    /jobs/result {ok, message, job?}                 (what happened)
 
 The list is shared: every laptop keeps a copy of the other laptops' jobs (client jobs.py), so `list()`
@@ -181,27 +181,27 @@ class JobRelay:
                              name="rigsby-job-phone").start()
 
     def from_phone(self) -> None:
-        """The phone wants to start or cancel a job: fetch what (sealed), do it, tell it how it went."""
+        """The phone wants to cancel a job: fetch which (sealed), do it, tell it how it went. (Jobs are started
+        from the phone by a command, spoken or typed, through the agent.)"""
         try:
             action = self.phone.call("/jobs/outbox", {}) or {}
         except OperatorError as e:
             log.info("Job action from the phone not fetched: %s", e)
             return
         try:
-            if action.get("action") == "create":
-                job = self.create(action, created_by=_phone_name(), from_phone=True)
-                at = f"at {action.get('when')}" if action.get("when") else "now"
-                result = {"ok": True, "job": job, "message": f"Sent to {job['laptop_name']}; it runs {at}."}
-            elif action.get("action") == "cancel":
+            if action.get("action") == "cancel":
                 job = self.cancel(action)
                 result = {"ok": True, "job": job, "message": f"Job {job['id']} on {job['laptop_name']}: {job['status']}."}
             else:
                 return
         except RemoteError as e:
             message = e.message
-            if e.kind == "not_found" and action.get("action") == "cancel":
+            if e.kind == "not_found":
                 message = "That job's laptop isn't online, so it can't be cancelled right now."
             result = {"ok": False, "message": message}
+        except Exception as e:  # noqa: BLE001 - never leave the phone waiting
+            log.exception("Cancelling a job for the phone failed")
+            result = {"ok": False, "message": f"The server couldn't do that: {type(e).__name__}"}
         self._tell_phone("/jobs/result", result)
         self.to_phone()  # the fresh list
 
@@ -211,6 +211,9 @@ class JobRelay:
             state = self.list()
         except RemoteError as e:
             state = {"jobs": [], "laptops": [], "error": e.message}
+        except Exception as e:  # noqa: BLE001 - never leave the phone on "Asking your laptops…"
+            log.exception("Listing jobs for the phone failed")
+            state = {"jobs": [], "laptops": [], "error": f"The server couldn't list the jobs ({type(e).__name__}); see its log."}
         self._tell_phone("/jobs/state", state)
 
     def _tell_phone(self, path: str, payload: dict[str, Any]) -> None:
@@ -223,10 +226,6 @@ class JobRelay:
     def _annotate(job: dict[str, Any], key_id: str) -> dict[str, Any]:
         return {**job, "laptop": key_id, "laptop_name": laptop_name(key_id)}
 
-
-def _phone_name() -> str:
-    device = devices.phone()
-    return (device.name if device and device.name else PHONE).strip() or PHONE
 
 
 def _why(e: Any) -> str:

@@ -395,38 +395,49 @@ class ActingPhone(Phone):
         self.ws.send(json.dumps({"type": "event", "name": "job_action"}))
 
 
-def test_the_phone_starts_a_job_on_the_laptop_it_chose_and_cancels_it(two, tmp_path):
+def test_the_phone_cancels_a_job_and_every_device_hears_it(two, tmp_path):
     server, mine, my_jobs, office, office_jobs = two
-    devices.add("phone", crypto.derive_key("7K2M-9QXR-4HTB"), "Pixel")
     phone = ActingPhone(server)
     assert wait_for(lambda: server.phone.connected)
-    phone.act(action="create", prompt="update the changelog", laptop="office mac", when="in 1h", folder=str(tmp_path))
+    job = mine.request("jobs.create", {"prompt": "update the changelog", "laptop": "office mac",
+                                       "folder": str(tmp_path), "when": "in 1h"}, timeout=30)
+    phone.act(action="cancel", id=job["id"])
     assert wait_for(lambda: phone.results, timeout=10)
-    result = phone.results[0]
-    assert result["ok"] and "office mac" in result["message"]
-    held = office_jobs.list()
-    assert [(j.prompt, j.created_by, j.status) for j in held] == [("update the changelog", "Pixel", QUEUED)]
-    assert wait_for(lambda: phone.states, timeout=10)   # and the fresh list follows
-
-    phone.act(action="cancel", id=held[0].id)
-    assert wait_for(lambda: len(phone.results) == 2, timeout=10)
-    assert phone.results[1]["ok"] and office_jobs.list()[0].status == CANCELLED
+    assert phone.results[0]["ok"] and office_jobs.list()[0].status == CANCELLED
     assert wait_for(lambda: any(j["status"] == CANCELLED for j in phone.changes))   # every device hears it
+    assert wait_for(lambda: phone.states, timeout=10)                                # and the fresh list follows
 
 
-def test_the_phone_is_told_when_it_cannot_cancel_or_start(two, tmp_path):
+def test_the_phone_cannot_start_jobs_from_the_list_only_by_a_command(two, tmp_path):
     server, mine, my_jobs, office, office_jobs = two
     phone = ActingPhone(server)
     assert wait_for(lambda: server.phone.connected)
-    phone.act(action="create", prompt="x", laptop="test laptop")      # this one has no Claude Code
-    assert wait_for(lambda: phone.results, timeout=10)
-    assert not phone.results[0]["ok"] and "can't take jobs" in phone.results[0]["message"]
+    phone.act(action="create", prompt="x", laptop="office mac")
+    phone.ws.send(json.dumps({"type": "event", "name": "jobs"}))
+    assert wait_for(lambda: phone.states, timeout=10)
+    assert office_jobs.list() == [] and phone.results == []
+
+
+def test_the_phone_is_told_when_it_cannot_cancel(two, tmp_path):
+    server, mine, my_jobs, office, office_jobs = two
+    phone = ActingPhone(server)
+    assert wait_for(lambda: server.phone.connected)
     job = mine.request("jobs.create", {"prompt": "later", "folder": str(tmp_path), "run_at": 9e9}, timeout=30)
     office.close()
     assert wait_for(lambda: len(server.laptops.connected()) == 1)
     phone.act(action="cancel", id=job["id"])
-    assert wait_for(lambda: len(phone.results) == 2, timeout=10)
-    assert not phone.results[1]["ok"] and "isn't online" in phone.results[1]["message"]
+    assert wait_for(lambda: phone.results, timeout=10)
+    assert not phone.results[0]["ok"] and "isn't online" in phone.results[0]["message"]
+
+
+def test_the_phone_always_gets_an_answer_even_when_listing_breaks(two, monkeypatch):
+    server, mine, my_jobs, office, office_jobs = two
+    monkeypatch.setattr(server.jobs, "list", lambda: 1 / 0)
+    phone = ActingPhone(server)
+    assert wait_for(lambda: server.phone.connected)
+    phone.ws.send(json.dumps({"type": "event", "name": "jobs"}))
+    assert wait_for(lambda: phone.states, timeout=10)
+    assert phone.states[0]["jobs"] == [] and "couldn't list" in phone.states[0]["error"]
 
 # --- questions in a run started on the phone are asked on the phone -------------------------------------
 
