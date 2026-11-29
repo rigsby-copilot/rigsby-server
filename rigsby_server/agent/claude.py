@@ -7,8 +7,9 @@ never run commands on the laptop. The screenshot is passed inline via stream-jso
 Starting `claude` takes over a second, so after each decision the next process is started
 right away ("prewarmed") and waits for its input while the phone carries out the action.
 
-The Slack integration (see slack.py) reuses this class with `mcp=True` and an explicit list of
-allowed connector tools: built-in tools stay disabled and anything not listed is denied.
+With `mcp=True` and an explicit list of allowed connector tools, the class can also use claude.ai
+connectors: built-in tools stay disabled and anything not listed is denied. (Rigsby's own Slack, GitHub
+and Atlas actions don't: they call those services directly with the profile's keys.)
 """
 
 from __future__ import annotations

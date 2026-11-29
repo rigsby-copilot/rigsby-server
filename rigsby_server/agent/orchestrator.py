@@ -163,11 +163,6 @@ class Orchestrator:
         if previous:
             ctx.note(f"The previous run, in case the user refers to it ('that', 'last time'): {previous}")
         self.reasoner.workdir = ctx.run_dir
-        if self.slack is not None:
-            self.slack.set_workdir(ctx.run_dir)
-            if not self.phone_active and _MENTIONS_SLACK.search(objective):
-                # The connector takes a few seconds to connect; let it do so while Claude decides.
-                self.slack.warm_up("lookup")
         self.ui.info(f"Run log: {ctx.run_dir}")
         if self.phone_active and _ONLY_LOCK.match(objective.strip()):
             self._lock_directly(ctx)
@@ -189,8 +184,9 @@ class Orchestrator:
             close = getattr(self.reasoner, "close", None)
             if close is not None:
                 close()
-            if self.slack is not None:
-                self.slack.close()
+            for connector in (self.slack, self.github, self.atlas):
+                if connector is not None:
+                    connector.close()
         ctx.save()
         return task
 
@@ -370,17 +366,11 @@ class Orchestrator:
 
     def _slack(self, action, decision: planner.Decision) -> StepResult:
         if self.slack is None:
-            return StepResult(False, "Slack is not set up (run `rigsby slack setup`); use the Slack app on the phone.")
-        if action.type == "slack_lookup":
-            if self.dry_run:
-                return StepResult(True, "dry run: not executed")
-            result = self.slack.lookup(action["query"])
-            if result.ok:
-                self.slack.warm_up("send")  # likely next; connects while Claude decides and you approve
-            return result
+            return StepResult(False, "Slack is not set up for this profile (on a laptop: `rigsby slack add NAME "
+                                     "WEBHOOK_URL`); use the Slack app on the phone.")
         # Added by Rigsby, not the model, so it is always there and the approval shows the exact text.
         action.params["text"] = self.slack.final_text(action["to"], action["text"])
-        reasons = ["sends a Slack message as you"]
+        reasons = ["posts a Slack message for you"]
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
@@ -392,7 +382,7 @@ class Orchestrator:
 
     def _github(self, action, decision: planner.Decision) -> StepResult:
         if self.github is None:
-            return StepResult(False, "GitHub is not set up (run `rigsby github setup`).")
+            return StepResult(False, "GitHub is not set up for this profile (on a laptop: `rigsby github token`).")
         if action.type != "github_run_workflow":
             if self.dry_run:
                 return StepResult(True, "dry run: not executed")
@@ -431,7 +421,7 @@ class Orchestrator:
     def _city(self, action, decision: planner.Decision) -> StepResult:
         """Atlas actions: plain HTTP calls to Atlas, never the phone."""
         if self.atlas is None:
-            return StepResult(False, "Atlas is not set up (run `rigsby-server atlas setup`).")
+            return StepResult(False, "Atlas is not set up for this profile (on a laptop: `rigsby atlas setup URL`).")
         atlas = self.atlas
         t = action.type
         if self.dry_run:
@@ -633,6 +623,7 @@ class Orchestrator:
                 ctx.task.memory = self.memory.for_prompt()
                 prompt = planner.system_prompt(
                     ctx.task.memory, slack=self.slack is not None, github=self.github is not None,
+                    slack_channels=self.slack.names if self.slack is not None else (),
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",
                     jobs=self.jobs is not None,
                     atlas=self.atlas is not None)

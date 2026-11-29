@@ -26,7 +26,7 @@ ASHA, BEN = "asha@example.com", "ben@example.com"
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("RIGSBY_HOME", str(tmp_path))
-    profile.add(ASHA, owner=True)
+    profile.add(ASHA)
     profile.add(BEN)
     devices.add("laptop", ASHA_LAPTOP, "asha mac", email=ASHA)
     devices.add("laptop", BEN_LAPTOP, "ben mac", email=BEN)
@@ -109,10 +109,15 @@ class Agent:
         return task
 
 
+ASHA_KEYS = {"slack": {"webhooks": {"team": "https://hooks.slack.com/services/T1/B1/asha-secret"}},
+             "github": {"token": "asha-token"}}
+
+
 def test_runs_history_and_connectors_are_per_profile(home):
     seen = []
     server = start_server(make_orchestrator=lambda phone, ui, cancel, **kw: seen.append(kw) or Agent(kw))
     asha, ben = link(server, ASHA_LAPTOP), link(server, BEN_LAPTOP)
+    asha.connector_keys = lambda: ASHA_KEYS      # Asha set up Slack and GitHub on her laptop; Ben, nothing
     # One run at a time per profile, not per server: both start at once.
     a = asha.request("run.start", {"objective": "asha's"})
     b = ben.request("run.start", {"objective": "ben's"})
@@ -120,8 +125,10 @@ def test_runs_history_and_connectors_are_per_profile(home):
     assert wait_for(lambda: len(seen) == 2)
     by_root = {str(kw["run_root"]): kw for kw in seen}
     assert len(by_root) == 2 and all("profiles" in root for root in by_root)
-    assert sorted("connectors" in kw for kw in seen) == [False, True]     # Ben (not an owner): none
-    assert ben.request("status")["connectors"] == {"slack": False, "github": False, "atlas": False}
+    # Each run borrows only its own profile's keys, from its own laptops.
+    keys = {str(kw["run_root"]) == str(server.profile(ASHA).run_root): kw.get("keys") for kw in seen}
+    assert keys == {True: ASHA_KEYS, False: None}
+    assert "connectors" not in ben.request("status")
     # History: each sees only its own folder.
     ben_root = server.profile(BEN).run_root
     (ben_root / "20261129-101010").mkdir(parents=True)
@@ -132,20 +139,37 @@ def test_runs_history_and_connectors_are_per_profile(home):
     asha.close(); ben.close(); server.stop()
 
 
-def test_owners_see_the_runs_from_before_profiles(home):
+def test_no_profile_sees_the_runs_from_before_profiles(home):
     root = history.config.runs_dir() / "20251101-090000"
     root.mkdir(parents=True)
     (root / "task.json").write_text(json.dumps({"objective": "old run"}))
     server = start_server()
     asha, ben = link(server, ASHA_LAPTOP), link(server, BEN_LAPTOP)
-    assert [r["id"] for r in asha.request("runs.list", {})] == ["20251101-090000"]
-    assert ben.request("runs.list", {}) == []
+    assert asha.request("runs.list", {}) == [] and ben.request("runs.list", {}) == []
     asha.close(); ben.close(); server.stop()
 
 
-def test_owners_default_to_everyone_from_before(home):
+def test_a_profile_json_from_before_still_loads(home):
     path = profile.profile_path()
-    path.write_text(json.dumps({"emails": [ASHA, BEN]}))   # a profile.json from before owners
-    assert profile.is_owner(ASHA) and profile.is_owner(BEN)
+    path.write_text(json.dumps({"emails": [ASHA, BEN], "owners": [ASHA]}))
+    assert profile.emails() == [ASHA, BEN]
     profile.add("carol@example.com")
-    assert not profile.is_owner("carol@example.com") and profile.is_owner(BEN)
+    assert json.loads(path.read_text()) == {"emails": [ASHA, BEN, "carol@example.com"]}
+
+
+def test_keys_come_from_the_starting_laptop_first_then_the_profiles_others():
+    from rigsby_server.runs import connector_keys
+
+    class Laptops:
+        def connected(self):
+            return ["old", "work", "home"]
+
+        def request(self, key_id, method, params, timeout):
+            if key_id == "old":
+                raise RemoteError("unknown_method", "no connectors.get on this version")
+            return {"work": {"slack": {"webhooks": {"work": "w"}}},
+                    "home": {"slack": {"webhooks": {"home": "h"}}, "github": {"token": "t"}}}[key_id]
+
+    assert connector_keys(Laptops(), "work") == {"slack": {"webhooks": {"work": "w"}}, "github": {"token": "t"}}
+    assert connector_keys(Laptops(), "home") == {"slack": {"webhooks": {"home": "h"}}, "github": {"token": "t"}}
+    assert connector_keys(Laptops(), None)["slack"] == {"webhooks": {"work": "w"}}   # from the phone: any laptop

@@ -6,9 +6,9 @@ the laptops, memory sync, runs (one at a time per profile), the shared clipboard
 commands from the phone. Profiles never see each other's devices, memory, runs, jobs or clipboard;
 only rooms (rooms.py) connect profiles, and only for the rooms they share.
 
-Devices signed in before profiles existed (no email) form one legacy profile, "". Connectors (Slack,
-GitHub, Atlas) are the server operator's accounts, so only owner profiles' runs may use them
-(profile.py: `rigsby-server profile add EMAIL --owner`; every email from before is an owner).
+Devices signed in before profiles existed (no email) form one legacy profile, "". No profile is
+special: Slack, GitHub and Atlas use each profile's own keys, which stay on its laptops (runs.py asks
+them for each run), so the server holds no one's keys.
 """
 
 from __future__ import annotations
@@ -23,12 +23,9 @@ from typing import Any, Callable
 from rigsby_core import config, crypto
 from rigsby_core.channel import Peer, RemoteError
 from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
-from rigsby_server import devices, history, profile
+from rigsby_server import devices, history
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.clipboard import Clipboard
-from rigsby_server.connectors.atlas import Atlas
-from rigsby_server.connectors.github import GitHub
-from rigsby_server.connectors.slack import SlackConnector
 from rigsby_server.jobs import JobRelay, laptop_name
 from rigsby_server.laptops import Laptops
 from rigsby_server.phone_link import PhoneLink
@@ -55,12 +52,11 @@ class ProfileHub:
         self.laptops = Laptops()
         self.sync = MemorySync(self.laptops, activity, phone=self.phone,
                                phone_paired=lambda: devices.phone(email) is not None,
-                               seed_legacy=self.owner)
+                               seed_legacy=email == LEGACY)
         self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
                          make_orchestrator=make_orchestrator, activity=activity, sync=self.sync)
         self.runs.email = email
         self.runs.run_root = None if email == LEGACY else self.run_root
-        self.runs.connectors = self.owner
         self.clipboard = Clipboard(self.laptops, self.phone, activity, email=email)
         self.jobs = JobRelay(self.laptops, self.phone, activity, email=email)
         self.runs.jobs = self.jobs
@@ -73,21 +69,13 @@ class ProfileHub:
     # --- who -------------------------------------------------------------------------------------
 
     @property
-    def owner(self) -> bool:
-        return self.email == LEGACY or profile.is_owner(self.email)
-
-    @property
     def run_root(self) -> Path:
         root = config.runs_dir()
         return root if self.email == LEGACY else root / "profiles" / profile_dir(self.email)
 
     def history_roots(self) -> list[Path]:
-        """Where this profile's run history is: its own folder; owners also see the runs from before
-        profiles existed (they were the one profile then)."""
-        roots = [self.run_root]
-        if self.owner and self.email != LEGACY:
-            roots.append(config.runs_dir())
-        return roots
+        """Where this profile's run history is: its own folder."""
+        return [self.run_root]
 
     # --- connections -----------------------------------------------------------------------------
 
@@ -141,15 +129,12 @@ class ProfileHub:
 
     def status(self) -> dict[str, Any]:
         run = self.runs.current()
-        on = self.owner
-        slack, github, atlas = (SlackConnector.from_config(), GitHub.from_config(), Atlas.from_config()) if on else (None,) * 3
         return {
             "profile": self.email,
             "phone_paired": devices.phone(self.email) is not None,
             "phone": self.phone.health(),
             "laptops": self.laptops.connected(),
             "run": run.status_json() if run is not None else None,
-            "connectors": {"slack": slack is not None, "github": github is not None, "atlas": atlas is not None},
         }
 
     def _phone_call(self, p: dict[str, Any]) -> dict[str, Any]:

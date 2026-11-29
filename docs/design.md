@@ -1,6 +1,6 @@
 # Rigsby server (`server/`, package `rigsby_server`)
 
-`rigsby-server` is the agent. It holds the phone's WebSocket, looks at the phone's screen (UI tree plus an optional screenshot), asks Claude for the next action through the Claude Code CLI, checks that action with safety rules and sends it to the phone. It also runs the Slack, GitHub and Atlas connectors, keeps memory and run logs, and publishes a redacted activity log. It runs on EC2 behind nginx (see `deploy/`), or on the laptop while testing.
+`rigsby-server` is the agent. It holds the phone's WebSocket, looks at the phone's screen (UI tree plus an optional screenshot), asks Claude for the next action through the Claude Code CLI, checks that action with safety rules and sends it to the phone. It also runs the Slack, GitHub and Atlas connectors with keys each profile lends from its laptops for a run, keeps memory and run logs, and publishes a redacted activity log. It runs on EC2 behind nginx (see `deploy/`), or on the laptop while testing.
 
 - **Install:** `python3 install.py server` (puts `rigsby-server` on the PATH; optionally a systemd service)
 - **Entry point:** `rigsby-server = rigsby_server.cli:main`
@@ -14,7 +14,7 @@ server/
 ├── pyproject.toml
 ├── rigsby_server/
 │   ├── app.py              # WebSocket endpoints (/ws/phone, /ws/laptop), /health, /activity.json, laptop RPC
-│   ├── cli.py              # serve, pair, devices, unpair, slack/github/atlas/memory setup
+│   ├── cli.py              # serve, profile, mail-test, devices, unpair
 │   ├── activity.py         # the public, redacted activity log
 │   ├── devices.py          # paired phone and laptops (devices.json, 0600)
 │   ├── laptops.py          # connected laptops; RemoteUI (the orchestrator's UI, on the laptop)
@@ -72,7 +72,7 @@ server/
 Paired devices in `config_dir()/server/devices.json` (mode `0600`): one phone (a new one replaces it) and any number of laptops, by `key_id`.
 
 ### `cli.py`
-`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `profile [add|remove EMAIL]` (who may sign in), `mail-test EMAIL`, `devices`, `unpair KEY_ID`, and the connector and memory commands (`slack`, `github`, `atlas`, `memory`), which configure the server.
+`serve [--host --port --model --max-steps]` (default `127.0.0.1:8770`, behind nginx), `profile [add|remove EMAIL]` (who may sign in), `mail-test EMAIL`, `devices`, `unpair KEY_ID`. Connectors aren't set up on the server: each profile sets its keys on a laptop (`rigsby slack|github|atlas`).
 
 ### `enrollment.py`, `profile.py`, `mail.py`
 Signing devices in with an emailed code (`WS /ws/enroll`, protocol in `rigsby_core/enroll.py`). The code and the server's ECDH key live only in memory for one connection (10 minutes, 5 tries). Codes go only to emails in `profile.json`; other emails get the same reply and no mail. `RateLimiter` allows one code per email every 30 s, 6 an hour, 40 an hour overall. `mail.py` sends through Resend (`RESEND_API_KEY`, from `no-reply@rigsby.rahulbaradol.in`), or prints codes with `RIGSBY_MAIL=console`.
@@ -86,9 +86,10 @@ on first use; a hub holds what used to be the whole server: `PhoneLink`, `Laptop
 keeps sign-in, the activity log and routing: after the handshake a connection goes to the hub of its
 device's email (`devices.find`). Devices without an email (paired before profiles) form the legacy
 profile `""`, which the server's old attribute names (`server.phone`, `server.runs`, …) still point at.
-Run history is per profile (`runs/profiles/<sha256(email)[:16]>/`); owners also see the runs from before
-profiles. Only owners' runs get the connectors (`default_orchestrator(connectors=...)`), and only an
-owner profile receives the server's old `memory.md`.
+Run history is per profile (`runs/profiles/<sha256(email)[:16]>/`). No profile is special. Each run
+borrows its profile's Slack, GitHub and Atlas keys from that profile's laptops (`runs.connector_keys`:
+`connectors.get`, the starting laptop first) and passes them to `default_orchestrator(keys=...)`. They
+are never written to disk here. Only the legacy profile receives the server's old `memory.md`.
 
 ## Memory (`memory.py`, `sync.py`)
 
