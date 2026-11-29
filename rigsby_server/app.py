@@ -229,9 +229,12 @@ class RigsbyServer:
         return count
 
     def sign_out(self, hub: ProfileHub, role: str, key_id: str) -> None:
-        """Tell the device it is signed out (it deletes its key and keeps its data), forget its key, and
-        end its connections."""
+        """Forget the device's key, tell the device it is signed out (it deletes its key and keeps its data),
+        and end its connections. The key goes first, so by the time the device hears it, it is already
+        invalid."""
         message = {"reason": NOT_ALLOWED}
+        if key_id:
+            devices.remove(key_id)
         if role == "laptop":
             peers = hub.laptops._of(key_id)
             for peer in peers:
@@ -239,8 +242,6 @@ class RigsbyServer:
                     peer.notify("account.signed_out", message)
                 except Exception:  # noqa: BLE001
                     pass
-            if key_id:
-                devices.remove(key_id)
             time.sleep(0.5)   # let the notice go out before the connection ends
             for peer in peers:
                 peer.close()
@@ -249,8 +250,6 @@ class RigsbyServer:
                 hub.phone.call("/account/signed_out", message, timeout=10)
             except OperatorError:
                 pass
-            if key_id:
-                devices.remove(key_id)
             hub.phone.close()
         log.info("Signed out a %s whose email is not on the allowlist", role)
 
