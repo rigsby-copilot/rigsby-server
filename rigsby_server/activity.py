@@ -52,7 +52,7 @@ ACTIONS = {
     "lock_phone": "lock the phone", "swipe": "swipe", "scroll": "scroll", "type_text": "type text",
     "back": "go back", "home": "go home", "launch_app": "open an app", "find_app": "find an app",
     "wait": "wait", "ask_user": "ask the user", "wait_for_user": "wait for the user", "remember": "save a note",
-    "slack_send": "post a Slack message",
+    "slack_lookup": "look something up in Slack", "slack_send": "send a Slack message",
     "github_repos": "check GitHub", "github_workflows": "check GitHub", "github_runs": "check GitHub",
     "github_run_workflow": "start a GitHub workflow",
     "atlas_stats": "ask Atlas", "atlas_area": "ask Atlas", "atlas_roads_near": "ask Atlas",

@@ -366,11 +366,16 @@ class Orchestrator:
 
     def _slack(self, action, decision: planner.Decision) -> StepResult:
         if self.slack is None:
-            return StepResult(False, "Slack is not set up for this profile (on a laptop: `rigsby slack add NAME "
-                                     "WEBHOOK_URL`); use the Slack app on the phone.")
+            return StepResult(False, "Slack is not set up for this profile (on a laptop: `rigsby slack setup`); "
+                                     "use the Slack app on the phone.")
+        if action.type == "slack_lookup":
+            if self.dry_run:
+                return StepResult(True, "dry run: not executed")
+            return self.slack.lookup(action["query"])
         # Added by Rigsby, not the model, so it is always there and the approval shows the exact text.
         action.params["text"] = self.slack.final_text(action["to"], action["text"])
-        reasons = ["posts a Slack message for you"]
+        reasons = ["sends a Slack message as you" if getattr(self.slack, "as_user", True)
+                   else "sends a Slack message from your Rigsby app"]
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
@@ -623,7 +628,7 @@ class Orchestrator:
                 ctx.task.memory = self.memory.for_prompt()
                 prompt = planner.system_prompt(
                     ctx.task.memory, slack=self.slack is not None, github=self.github is not None,
-                    slack_channels=self.slack.names if self.slack is not None else (),
+                    slack_as_user=self.slack.as_user if self.slack is not None else True,
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",
                     jobs=self.jobs is not None,
                     atlas=self.atlas is not None)
