@@ -5,7 +5,7 @@
 - **Install:** `python3 install.py server` (puts `rigsby-server` on the PATH; optionally a systemd service)
 - **Entry point:** `rigsby-server = rigsby_server.cli:main`
 - **Dependencies:** `rigsby-core`, `httpx`, `websockets` (and the `claude` CLI on the PATH)
-- **Tests:** `cd server && uv run pytest` (the end-to-end tests also load `rigsby-client`)
+- **Tests:** `cd server && uv run pytest` (the end-to-end tests also load `rigsby`, the laptop package)
 
 ## Layout
 
