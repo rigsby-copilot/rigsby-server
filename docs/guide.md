@@ -53,12 +53,11 @@ Devices sign in with a 6-digit code emailed through [Resend](https://resend.com)
   do on the phone and carries on by itself once the screen changes.
 - **Lock screen (optional).** Tap **Set unlock pattern** in the app and draw your pattern twice. It is
   encrypted with an Android Keystore key and never leaves the phone (that screen is also blocked from
-  screenshots). When a run finds the phone locked, the laptop asks you, and on `yes` the phone draws the
-  pattern on the lock screen. Under **Apps allowed to use the pattern** you can also list apps (e.g.
-  `com.azure.authenticator`) whose own unlock prompt it may answer, again only after your `yes`; that list
-  can only be edited on the phone. Prompts an app delegates to Android Settings (Microsoft Authenticator does
-  this on Samsung) count as Settings' and are left to you; Rigsby resumes once you approve. It is never used
-  on other apps' prompts, Claude cannot trigger it, and one
+  screenshots). When a run finds the phone locked, or an app (e.g. Microsoft Authenticator) shows its own
+  unlock prompt, the laptop asks you to approve with your fingerprint (Touch ID on a Mac, Windows Hello,
+  fprintd on Linux; a laptop without a reader shows an Approve button), and then the phone draws the
+  pattern. Runs started on the phone are approved on the phone. Prompts an app delegates to Android Settings (Microsoft Authenticator does
+  this on Samsung) count as Settings' and are left to you; Rigsby resumes once you approve. Claude cannot trigger it, and one
   failed attempt pauses it until you save the pattern again, so it cannot lock you out. Without a saved
   pattern (or if you say no), unlock the phone yourself and the run resumes automatically.
   Pattern locks only; PIN and password lock screens are not supported. `rigsby unlock` does it on demand.

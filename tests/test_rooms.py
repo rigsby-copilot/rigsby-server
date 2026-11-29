@@ -86,7 +86,7 @@ def test_create_join_and_share_collaboration_md(team):
     with pytest.raises(RemoteError, match="isn't in that room"):
         lap["carol"].link.request("room.sync", {"token": t})
     assert lap["carol"].link.request("rooms.check", {"token": t}) == {"members_online": 2}   # can't do more with it
-    assert not list((server.profile("asha@example.com").run_root.parent).glob("*room*"))     # nothing stored
+    assert not list((server.profile("asha@example.com").legacy_run_root.parent).glob("*room*"))  # nothing stored
 
 
 def test_the_agent_sees_the_room_members_and_collaboration_md(team):

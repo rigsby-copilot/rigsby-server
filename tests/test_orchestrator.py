@@ -247,7 +247,7 @@ AUTHENTICATOR = tree(
 )
 
 
-def test_allowed_app_prompt_is_answered_after_approval():
+def test_app_prompt_is_answered_after_approval():
     phone = FakePhone(trees=[AUTHENTICATOR], pattern_saved=True,
                       app_prompt="com.azure.authenticator", app_prompt_allowed=True)
     reasoner = ScriptedReasoner([decision({"type": "done", "summary": "GitHub (Rahul-Baradol): 482913"})])
@@ -259,12 +259,19 @@ def test_allowed_app_prompt_is_answered_after_approval():
     assert task.summary == "GitHub (Rahul-Baradol): 482913"
 
 
-def test_app_prompt_not_on_allow_list_is_left_to_the_user():
+def test_any_apps_prompt_is_offered_and_needs_a_fingerprint_approval():
     phone = FakePhone(trees=[HOME], pattern_saved=True, app_prompt="com.bank.app", app_prompt_allowed=False)
     reasoner = ScriptedReasoner([decision({"type": "done", "summary": "ok"})])
-    ui = AutoUI(approve=True)
+
+    class FingerprintUI(AutoUI):
+        def confirm(self, action, reasons, biometric=False):
+            self.confirmations.append((action, biometric))
+            return self.approve
+
+    ui = FingerprintUI(approve=False)
     Orchestrator(phone, reasoner, ui).run("x")
-    assert phone.calls == [] and ui.confirmations == []
+    assert ui.confirmations == [("enter your saved pattern in com.bank.app's unlock prompt", True)]
+    assert phone.calls == []  # declined: nothing drawn
 
 
 def test_declined_app_prompt_is_not_asked_again():

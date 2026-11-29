@@ -1,6 +1,6 @@
 [project]
 name = "rigsby-server"
-version = "0.3.0"
+version = "0.3.1"
 description = "Rigsby server: the agent that drives the phone (through Rigsby Operator) for connected laptops"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

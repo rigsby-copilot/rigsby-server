@@ -154,7 +154,9 @@ class RemoteUI:
     def _on_phone(self) -> bool:
         return self.phone_asker is not None and self.phone_asker.available
 
-    def confirm(self, action: str, reasons: list[str]) -> bool:
+    def confirm(self, action: str, reasons: list[str], biometric: bool = False) -> bool:
+        """biometric: the laptop asks for the user's fingerprint to approve (drawing the unlock pattern);
+        a laptop without a reader, or an older one, shows the usual Approve button."""
         device = "phone" if self._on_phone() else "laptop"
         if self.activity is not None:
             self.activity.approval_asked(device)
@@ -162,7 +164,8 @@ class RemoteUI:
             answer = self.phone_asker.ask("approval", action, reasons, APPROVAL_TIMEOUT, self.cancel)
         else:
             answer = self.laptops.ask(self.origin, "ui.confirm",
-                                      {"run_id": self.run_id, "action": action, "reasons": reasons},
+                                      {"run_id": self.run_id, "action": action, "reasons": reasons,
+                                       **({"biometric": True} if biometric else {})},
                                       APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
         approved = bool(answer and answer.get("approved"))
         if self.activity is not None:

@@ -65,6 +65,7 @@ LAPTOP_REQUESTS = {
     "run.start": "started a run",
     "run.cancel": "stopped the run",
     "runs.list": "looked at the run history",
+    "runs.sync": "synced its run history",
     "runs.get": "looked at a past run",
     "runs.screenshot": "looked at a past run",
 }
