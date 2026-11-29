@@ -152,3 +152,38 @@ def test_resend_request(monkeypatch):
     assert seen["auth"] == "Bearer re_test"
     assert body["from"] == "Rigsby <no-reply@rigsby.rahulbaradol.in>" and body["to"] == ["you@example.com"]
     assert "123456" in body["subject"] and "your phone" in body["text"]
+
+
+def test_rigsby_setup_signs_in_to_another_server_and_keeps_it(monkeypatch, capsys):
+    """`rigsby setup --server URL`: your own server instead of the built-in one, remembered after."""
+    from rigsby_client import cli, daemon
+    from rigsby_client.server_link import load_settings
+
+    profile.add("you@example.com")
+    mailer = FakeMailer()
+    server = start(mailer)
+    monkeypatch.delenv("RIGSBY_SERVER_URL", raising=False)
+    monkeypatch.setattr(daemon, "running", lambda: None)
+
+    def answer(prompt=""):
+        if prompt.startswith("Code"):
+            assert mailer.arrived.wait(5)
+            return mailer.sent[-1][1]
+        return "n" if "again" in prompt else "You"
+
+    monkeypatch.setattr("builtins.input", answer)
+    url = f"http://127.0.0.1:{server.port}"
+    assert cli.main(["setup", "--server", url, "--email", "you@example.com"]) == 0
+    out = capsys.readouterr().out
+    assert f"Signing in to {url}" in out and "rigsby setup --server" in out
+    assert load_settings().url == f"ws://127.0.0.1:{server.port}"
+    # Again without --server: the same server, not the built-in one.
+    assert cli.main(["setup"]) == 0 and f"on {url}" in capsys.readouterr().out
+    server.stop()
+
+
+def test_rigsby_setup_refuses_an_unencrypted_server_on_the_internet(capsys):
+    from rigsby_client import cli
+
+    assert cli.main(["setup", "--server", "http://rigsby.example.com"]) == 1
+    assert "Use https://" in capsys.readouterr().out

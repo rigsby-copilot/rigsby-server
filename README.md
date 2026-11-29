@@ -13,6 +13,13 @@ rigsby-server allowlist           # who may sign in (rigsby-server --help for th
 rigsby-server serve
 ```
 
+Whoever runs a server is responsible for it. Every run uses the Claude account logged in to Claude Code on
+the server, so check Anthropic's terms before letting other people use yours. The server keeps a log
+of every run (the task, each step and screenshots of the phone) under `~/.local/share/rigsby/runs`, and the
+people who sign in trust you with that and with their notes and rooms passing through, so tell them what
+you keep (see `rigsby-server --help` for the allowlist of who may sign in). Sign-in
+codes are emailed through Resend, from `RIGSBY_MAIL_FROM` (a domain you have verified there).
+
 To deploy it (nginx, TLS and systemd), see
 [deploy/README.md](https://github.com/Rahul-Baradol/rigsby/blob/main/deploy/README.md).
 
