@@ -22,9 +22,9 @@ class FakeMemory:
     def add(self, note):
         return note
 
-    def room_message(self, room, to, text):
-        self.sent.append((room, to, text))
-        return {"id": "1", "room": room, "to": ["ben@example.com"] if to else []}
+    def room_message(self, room, to, text, kind="message"):
+        self.sent.append((room, to, text) if kind == "message" else (kind, room, to, text))
+        return {"id": "1a2b3c4d5e", "room": room, "to": ["ben@example.com"] if to else []}
 
 
 RUN = [decision({"type": "room_message", "room": "launch", "to": "Ben", "text": "Deploy is done"}),
@@ -59,3 +59,38 @@ def test_room_message_validation():
     for bad in ({"room": "launch", "text": " "}, {"room": "../x", "text": "hi"}, {"room": "launch", "text": "x" * 2001}):
         with pytest.raises(ActionValidationError):
             parse_action({"type": "room_message", **bad})
+
+
+def test_asking_another_rigsby_is_approved_and_only_asks():
+    memory, ui = FakeMemory(), AutoUI(approve=True)
+    reasoner = ScriptedReasoner([decision({"type": "room_request", "room": "launch", "to": "Ben",
+                                           "text": "Run the staging deploy"}),
+                                 decision({"type": "done", "summary": "Asked Ben's Rigsby"})])
+    task = Orchestrator(UntouchablePhone(), reasoner, ui, memory=memory).run("ask Ben's Rigsby to run the deploy")
+    assert task.status == TaskStatus.COMPLETED
+    assert memory.sent == [("request", "launch", "Ben", "Run the staging deploy")]
+    assert "Ask Ben's Rigsby in room launch" in ui.confirmations[0][0] and "only if they accept" in ui.confirmations[0][1][0]
+    assert "runs only if they accept" in reasoner.prompts[1][-1]["text"]
+    with pytest.raises(ActionValidationError):
+        parse_action({"type": "room_request", "room": "launch", "to": "everyone", "text": "x"})
+
+
+class FakeJobs:
+    def __init__(self):
+        self.created = []
+
+    def create(self, prompt, folder, laptop, when):
+        from rigsby_core.models.task import StepResult
+        self.created.append(prompt)
+        return StepResult(True, "queued")
+
+
+def test_in_a_run_for_someone_elses_request_claude_code_jobs_are_always_asked():
+    for source, expect_asked in (("cli", False), ("room_request", True)):
+        jobs, ui = FakeJobs(), AutoUI(approve=False)
+        reasoner = ScriptedReasoner([decision({"type": "claude_code_job", "prompt": "fix it", "folder": "~/code/x"}),
+                                     decision({"type": "done", "summary": "ok"})])
+        Orchestrator(UntouchablePhone(), reasoner, ui, memory=FakeMemory(), jobs=jobs).run(
+            "fix the bug in the project", source=source)
+        assert bool(ui.confirmations) == expect_asked
+        assert jobs.created == ([] if expect_asked else ["fix it"])

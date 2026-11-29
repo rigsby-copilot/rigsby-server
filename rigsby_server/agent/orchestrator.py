@@ -125,6 +125,7 @@ class Orchestrator:
         # Set from another thread (e.g. the overlay's Stop button) to stop between actions.
         self.cancel_event = cancel_event or threading.Event()
         self._declined_app_prompt: str | None = None
+        self._source = "cli"
         self._explained_app_prompt: str | None = None
         self.executor = Executor(phone) if phone is not None else None
         self.slack = slack
@@ -137,6 +138,7 @@ class Orchestrator:
 
     def run(self, objective: str, spoken: bool = False, selected_text: str | None = None,
             source: str = "cli", previous: str | None = None) -> Task:
+        self._source = source   # "room_request": someone else's task the user accepted (more is asked)
         task = Task(objective=objective, max_steps=self.max_steps, selected_text=selected_text, source=source,
                     memory=self.memory.for_prompt())
         # A Slack task usually needs no phone: start without it and connect only if the model asks.
@@ -392,8 +394,10 @@ class Orchestrator:
             re.search(rf"\b{re.escape(w)}\b", objective, re.IGNORECASE) for w in words if len(w) >= 3)
 
     def _room(self, action, decision: planner.Decision) -> StepResult:
-        """A message to the people in a room: always approved by the user, then sent by their laptop."""
-        reasons = [f"sends a message to the people in {action['room']}"]
+        """A message (or request) to the people in a room: always approved by the user, then sent by their laptop."""
+        request = action.type == "room_request"
+        reasons = [f"asks {action['to']}'s Rigsby in {action['room']} to do this (it runs only if they accept)"
+                   if request else f"sends a message to the people in {action['room']}"]
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
@@ -402,10 +406,14 @@ class Orchestrator:
             return StepResult(True, "dry run: not executed")
         self._check_cancel()
         try:
-            sent = self.memory.room_message(action["room"], action.get("to"), action["text"])
+            sent = self.memory.room_message(action["room"], action.get("to"), action["text"],
+                                            "request" if request else "message")
         except (ValueError, MemoryUnavailable) as e:
             return StepResult(False, f"not sent: {e}")
         to = ", ".join(sent.get("to") or []) or "everyone"
+        if request:
+            return StepResult(True, f"asked {to}'s Rigsby in {action['room']} (request {str(sent.get('id', ''))[:8]}); "
+                                    "it runs only if they accept, and their reply comes to the room. Do not ask again.")
         return StepResult(True, f"sent to {to} in {action['room']}; do not send it again")
 
     def _slack_missing(self, action, objective: str) -> bool:
@@ -466,7 +474,7 @@ class Orchestrator:
             return StepResult(False, "Claude Code jobs are not available here.")
         if self.dry_run:
             return StepResult(True, "dry run: not executed")
-        if action.type == "claude_code_job" and decision.sensitive:
+        if action.type == "claude_code_job" and (decision.sensitive or self._source == "room_request"):
             reasons = ["hands work to Claude Code on a laptop"] + ([decision.sensitive_reason] if decision.sensitive_reason else [])
             if not self.ui.confirm(self.describe_for_user(action, None), reasons):
                 return StepResult(False, "the user declined this job; do not retry it, ask or finish")
@@ -703,6 +711,8 @@ class Orchestrator:
             return f"Slack message to {who}: “{action['text']}”"
         if action.type == "room_message":
             return f"Message in room {action['room']} to {action.get('to') or 'everyone'}: “{action['text']}”"
+        if action.type == "room_request":
+            return f"Ask {action['to']}'s Rigsby in room {action['room']}: “{action['text']}”"
         if action.type == "github_run_workflow":
             where = f"{action['repo']}" + (f" on {action['ref']}" if action.get("ref") else " (default branch)")
             inputs = action.get("inputs") or {}

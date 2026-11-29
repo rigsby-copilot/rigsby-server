@@ -516,3 +516,94 @@ def test_an_older_server_without_the_list_still_lets_rooms_be_created(team, monk
     monkeypatch.setattr(lap["asha"].rooms, "_request", older)
     lap["asha"].rooms.create("launch", "correct horse")
     assert "launch" in lap["asha"].rooms.all()
+
+
+def test_a_request_runs_only_once_the_member_accepts_and_its_result_comes_back(team):
+    server, lap = team
+    _in_room(server, lap)
+    a, b = lap["asha"].rooms, lap["ben"].rooms
+    got = {"asha": [], "ben": []}
+    for who in got:
+        lap[who].rooms.on_message = lambda room, m, w=who: got[w].append(m)
+
+    with pytest.raises(ValueError, match="for one member"):
+        a.ask("launch", "everyone", "deploy")
+    req = a.ask("launch", "ben", "Run the staging deploy")
+    assert wait_for(lambda: [m["kind"] for m in got["ben"]] == ["request"], timeout=15)
+    [incoming] = b.requests()["incoming"]
+    assert incoming["status"] == "pending" and incoming["text"] == "Run the staging deploy"
+    assert a.requests()["outgoing"][0]["status"] == "pending" and a.requests()["incoming"] == []
+    with pytest.raises(ValueError, match="No request"):
+        a.reply(req["id"][:8], "done")                                   # only the member it's for answers
+
+    b.reply(req["id"][:8], "accepted")
+    b.reply(req["id"][:8], "done", "Deployed build 42 to staging")
+    assert wait_for(lambda: a.requests()["outgoing"][0]["status"] == "done", timeout=15)
+    assert a.requests()["outgoing"][0]["reply"] == "Deployed build 42 to staging"
+    assert wait_for(lambda: [m.get("status") for m in got["asha"]] == ["accepted", "done"], timeout=15)
+    with pytest.raises(ValueError, match="already done"):
+        b.reply(req["id"][:8], "declined")
+
+    second = a.ask("launch", "ben", "Delete the prod database")
+    assert wait_for(lambda: len(b.requests()["incoming"]) == 2, timeout=15)
+    b.reply(second["id"], "declined", "No")
+    assert wait_for(lambda: a.requests()["outgoing"][0]["status"] == "declined", timeout=15)
+    read = server.profile("ben@example.com").laptops.request(crypto.key_id(KEYS["ben"]), "memory.read", {})
+    assert f"asked you (request {second['id'][:8]})" in read["rooms"] and "(declined)" in read["rooms"]
+
+
+def test_the_request_and_shortcut_commands(team, monkeypatch, capsys):
+    import io
+
+    from rigsby_client import cli, room_cli
+    from rigsby_client.portal.server import PortalServer, RemoteBackend
+    from rigsby_core.models.task import Task, TaskStatus
+
+    server, lap = team
+    _in_room(server, lap)
+    portals = {}
+    for who in ("asha", "ben", "carol"):
+        portals[who] = PortalServer(None, port=0, backend=RemoteBackend(lap[who].link))
+        portals[who].start()
+    current = {"who": "asha"}
+    monkeypatch.setattr(room_cli, "portal_url", lambda: portals[current["who"]].url)
+    ran = []
+
+    def fake_run(objective, source="cli", **_):
+        ran.append((objective, source))
+        task = Task(objective=objective, max_steps=5)
+        task.finish(TaskStatus.COMPLETED, "Deployed to staging")
+        return task
+
+    monkeypatch.setattr(cli, "run_objective", fake_run)
+
+    def rigsby(who, *argv, answer="y"):
+        current["who"] = who
+        monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        code = cli.main(list(argv))
+        return code, capsys.readouterr().out
+
+    code, out = rigsby("asha", "msg", "ben", "Lunch at 1?")                   # the shortcut finds the room
+    assert code == 0 and "Sent to ben@example.com in launch" in out
+    code, out = rigsby("carol", "msg", "ben", "hi")
+    assert code == 1 and "not in a room with ben" in out
+    code, out = rigsby("asha", "ask", "ben", "Run", "the", "staging", "deploy")
+    assert code == 0 and "Nothing runs until they accept" in out
+    assert wait_for(lambda: lap["ben"].rooms.requests()["incoming"], timeout=15)
+    rid = lap["ben"].rooms.requests()["incoming"][0]["id"][:8]
+    code, out = rigsby("ben", "room", "requests")
+    assert code == 0 and rid in out and "pending" in out and f"rigsby room accept {rid}" in out
+
+    code, out = rigsby("ben", "room", "accept", rid, answer="n")              # the gate: nothing runs
+    assert code == 1 and ran == [] and lap["ben"].rooms.requests()["incoming"][0]["status"] == "pending"
+    code, out = rigsby("ben", "room", "accept", rid)
+    assert code == 0 and "Told asha: done" in out
+    assert len(ran) == 1 and ran[0][1] == "room_request" and "asha <asha@example.com> asked" in ran[0][0]
+    assert wait_for(lambda: lap["asha"].rooms.requests()["outgoing"][0]["status"] == "done", timeout=15)
+    code, out = rigsby("asha", "room", "requests")
+    assert "Deployed to staging" in out and "done" in out
+    code, out = rigsby("ben", "room", "accept", rid)
+    assert code == 1 and "already done" in out
+    for p in portals.values():
+        p.stop()

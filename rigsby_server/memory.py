@@ -32,7 +32,7 @@ class NoMemory:
 
     rooms = ""
 
-    def room_message(self, room: str, to: str | None, text: str) -> dict:
+    def room_message(self, room: str, to: str | None, text: str, kind: str = "message") -> dict:
         raise MemoryUnavailable("no laptop is online to send it")
 
 
@@ -71,12 +71,12 @@ class DeviceMemory:
         """The rooms context from the last read ("" when the profile is in no room)."""
         return self._rooms
 
-    def room_message(self, room: str, to: str | None, text: str) -> dict:
-        """A message to a room, sent by one of the user's laptops (which holds the room)."""
+    def room_message(self, room: str, to: str | None, text: str, kind: str = "message") -> dict:
+        """A message (or a request, for one member's Rigsby) to a room, sent by one of the user's laptops."""
         for key_id in self._devices():
             try:
-                return self.laptops.request(key_id, "rooms.message", {"room": room, "to": to, "text": text},
-                                            timeout=30) or {}
+                return self.laptops.request(key_id, "rooms.message",
+                                            {"room": room, "to": to, "text": text, "kind": kind}, timeout=30) or {}
             except RemoteError as e:
                 if e.kind == "room":       # the laptop said why (no such member, not in the room, …)
                     raise ValueError(e.message) from e
