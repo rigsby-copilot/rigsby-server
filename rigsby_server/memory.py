@@ -30,6 +30,11 @@ class NoMemory:
     def add(self, note: str) -> str:
         raise MemoryUnavailable("no device is online to keep the note")
 
+    rooms = ""
+
+    def room_message(self, room: str, to: str | None, text: str) -> dict:
+        raise MemoryUnavailable("no laptop is online to send it")
+
 
 class DeviceMemory:
     def __init__(self, laptops, origin: str | None, sync=None):
@@ -60,6 +65,25 @@ class DeviceMemory:
             # responsible for, and the room's shared collaboration.md.
             text = (text + "\n\n" if text else "") + "Rooms you are in with other people:\n" + rooms
         return text
+
+    @property
+    def rooms(self) -> str:
+        """The rooms context from the last read ("" when the profile is in no room)."""
+        return self._rooms
+
+    def room_message(self, room: str, to: str | None, text: str) -> dict:
+        """A message to a room, sent by one of the user's laptops (which holds the room)."""
+        for key_id in self._devices():
+            try:
+                return self.laptops.request(key_id, "rooms.message", {"room": room, "to": to, "text": text},
+                                            timeout=30) or {}
+            except RemoteError as e:
+                if e.kind == "room":       # the laptop said why (no such member, not in the room, …)
+                    raise ValueError(e.message) from e
+                log.info("Room message through %s failed: %s", key_id, e)
+            except (ChannelClosed, TimeoutError) as e:
+                log.info("Room message through %s failed: %s", key_id, e)
+        raise MemoryUnavailable("none of your laptops with Rigsby running (rigsby start) is online to send it")
 
     def add(self, note: str) -> str:
         note = notes.clean_note(note)

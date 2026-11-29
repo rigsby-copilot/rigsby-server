@@ -6,8 +6,9 @@ memory only, forgetting it when the laptop disconnects. Profiles reach each othe
 a request about a room is refused unless the asking laptop presented that room's token, and it reaches
 only the laptops (of any profile) that presented the same token. Nobody else can see or reach a room.
 
-    laptop -> server   rooms.announce {tokens}       -> {rooms}          the rooms this laptop is in now
+    laptop -> server   rooms.announce {tokens, ids?} -> {rooms}          the rooms this laptop is in now
                        rooms.check {token}           -> {members_online} other profiles online in that room
+                       rooms.claim {id, expires_at}  -> {ok} | "taken"   a new room's ID (room_ids.py: hashes only)
                        room.sync {token}             -> {transfers, conflicts, devices}
     server -> laptop   room.state | room.bundle | room.apply {token, ...}   (like sync.state/bundle/apply)
                        rooms.list, rooms.act {action, ...}                  (for the phone's room screen)
@@ -24,6 +25,7 @@ from typing import Any
 
 from rigsby_core.channel import ChannelClosed, RemoteError
 from rigsby_core.connection import OperatorError
+from rigsby_server import room_ids
 from rigsby_server.sync import MemorySync
 
 log = logging.getLogger("rigsby.server")
@@ -75,6 +77,17 @@ class RoomRegistry:
         if not isinstance(tokens, list) or len(tokens) > MAX_TOKENS:
             raise RemoteError("invalid", "Too many rooms")
         clean = {_token(t) for t in tokens}
+        ids = params.get("ids") or []
+        if isinstance(ids, list) and len(ids) <= MAX_TOKENS:
+            entries = {}
+            for entry in ids:
+                if isinstance(entry, dict) and room_ids.ID_HASH.match(str(entry.get("id") or "")):
+                    try:
+                        entries[str(entry["id"])] = float(entry.get("expires_at") or 0)
+                    except (TypeError, ValueError):
+                        continue
+            if entries:
+                room_ids.record(entries)
         with self._lock:
             before = self._tokens.get((hub.email, key_id), set())
             if clean:
@@ -118,6 +131,19 @@ class RoomRegistry:
         room_token = _token(params.get("token"))
         others = {d.partition("\x00")[0] for d in self.devices(room_token)} - {hub.email}
         return {"members_online": len(others)}
+
+    def claim(self, hub, key_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        """A new room's ID, as a hash: refused if any room on this server (of any profile) has it."""
+        id_hash = str(params.get("id") or "").strip().lower()
+        if not room_ids.ID_HASH.match(id_hash):
+            raise RemoteError("invalid", "That isn't a room ID hash")
+        try:
+            expires_at = float(params.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            raise RemoteError("invalid", "expires_at must be a time") from None
+        if not room_ids.claim(id_hash, expires_at):
+            raise RemoteError("taken", "A room with that ID already exists on this server")
+        return {"ok": True}
 
     def sync(self, hub, key_id: str, params: dict[str, Any]) -> dict[str, Any]:
         room_token = _token(params.get("token"))

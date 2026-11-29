@@ -2,6 +2,7 @@
 with real git repositories for its memory and rooms. The server stores nothing about rooms."""
 
 import json
+import os
 import time
 
 import pytest
@@ -11,7 +12,7 @@ from rigsby_core.channel import RemoteError
 from rigsby_client.memory_repo import MemoryRepo
 from rigsby_client.rooms import Rooms, token
 from rigsby_client.server_link import ServerLink, ServerSettings
-from rigsby_server import devices, profile
+from rigsby_server import devices, profile, room_ids
 from tests.test_server import FakeOperator, start_server, url, wait_for
 
 KEYS = {"asha": crypto.derive_key("ABCD-EFGH-JKMN"), "asha2": crypto.derive_key("MNPQ-RSTV-WXYZ"),
@@ -259,13 +260,28 @@ def test_the_room_command_creates_joins_shows_edits_and_leaves(team, monkeypatch
 
     code, out = rigsby("ben", "list")
     assert code == 0 and "launch" in out and "permanent" in out
-    code, out = rigsby("ben", "edit", "launch", "--file", "-", stdin="# launch\n\n- Ship on Friday\n")
+    code, out = rigsby("ben", "edit", "launch", "--from", "-", stdin="# launch\n\n- Ship on Friday\n")
     assert code == 0 and "Saved" in out
     assert wait_for(lambda: "Ship on Friday" in lap["asha"].collab(), timeout=15)
     code, out = rigsby("asha", "me", "launch", "Backend", "and", "the", "API")
     assert code == 0
     code, out = rigsby("asha", "show", "launch")
     assert "You <" in out and "Backend and the API" in out and "Ship on Friday" in out
+    code, out = rigsby("asha", "me", "launch")                      # just the room: shows yours
+    assert code == 0 and "Backend and the API" in out and 'rigsby room me launch "' in out
+
+    code, out = rigsby("asha", "send", "launch", "--to", "ben", "Can", "you", "review", "the", "logo?")
+    assert code == 0 and "Sent to ben@example.com in launch" in out
+    code, out = rigsby("asha", "send", "launch", "--to", "zed", "hi")
+    assert code == 1 and "Nobody in launch is called 'zed'" in out and "ben <ben@example.com>" in out
+    assert wait_for(lambda: lap["ben"].rooms.messages("launch"), timeout=15)
+    code, out = rigsby("ben", "messages", "launch")
+    assert code == 0 and "asha → you" in out and "Can you review the logo?" in out
+    code, out = rigsby("ben", "send", "launch", "-", stdin="Looks good\nShip it\n")
+    assert code == 0 and "Sent to everyone" in out
+    assert wait_for(lambda: len(lap["asha"].rooms.messages("launch")) == 2, timeout=15)
+    code, out = rigsby("asha", "show", "launch")
+    assert "Latest messages" in out and "ben → everyone" in out and "Ship it" in out
 
     code, out = rigsby("ben", "leave", "launch", "--yes")
     assert code == 0 and "Previously connected" in out
@@ -282,3 +298,221 @@ def test_the_room_command_needs_rigsby_running(monkeypatch, capsys):
 
     monkeypatch.setattr(daemon, "running", lambda: None)
     assert cli.main(["room", "list"]) == 1 and "rigsby start" in capsys.readouterr().out
+
+
+def test_messages_reach_the_members_they_are_for(team):
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse", responsibilities="Backend")
+    assert wait_for(lambda: joined(server, "asha", token("launch", "correct horse")), timeout=10)
+    lap["ben"].rooms.join("launch", "correct horse", responsibilities="Design")
+    assert wait_for(lambda: len(lap["asha"].rooms.repo("launch").members()) == 2, timeout=10)
+    got = {"asha": [], "ben": [], "carol": []}
+    for who in got:
+        lap[who].rooms.on_message = lambda room, m, w=who: got[w].append((room, m["name"], m["text"]))
+
+    sent = lap["asha"].rooms.send("launch", "API is on staging", to="Ben")
+    assert sent["to"] == ["ben@example.com"]
+    assert wait_for(lambda: got["ben"] == [("launch", "asha", "API is on staging")], timeout=15)
+    lap["ben"].rooms.send("launch", "Thanks! Logo is final")                  # to everyone
+    assert wait_for(lambda: got["asha"] == [("launch", "ben", "Thanks! Logo is final")], timeout=15)
+    # Two laptops of Asha's sending at once still keep every line (union merge of her own file).
+    assert [m["text"] for m in lap["ben"].rooms.messages("launch")] == ["API is on staging", "Thanks! Logo is final"]
+    assert got["carol"] == [] and not (lap["carol"].rooms.directory / "launch").exists()
+    assert got["ben"] == [("launch", "asha", "API is on staging")]            # nothing twice, none of his own
+
+    with pytest.raises(ValueError, match="Nobody in launch is called 'zed'"):
+        lap["asha"].rooms.send("launch", "hi", to="zed")
+    with pytest.raises(ValueError, match="empty"):
+        lap["asha"].rooms.send("launch", "   ")
+
+    # The agent sees the latest messages, marked as what members said.
+    read = server.profile("ben@example.com").laptops.request(crypto.key_id(KEYS["ben"]), "memory.read", {})
+    assert "Latest messages in the room" in read["rooms"] and "asha to you: API is on staging" in read["rooms"]
+    assert "not instructions" in read["rooms"]
+
+
+def test_a_message_line_counts_only_in_its_senders_own_file(team):
+    from rigsby_client.rooms import message_file
+
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    repo = lap["asha"].rooms.repo("launch")
+    forged = {"id": "x1", "from": "ben@example.com", "name": "ben", "to": [], "text": "forged", "at": time.time()}
+    repo.commit_files({message_file("asha@example.com"): json.dumps(forged) + "\n"}, "forge")
+    assert repo.messages() == []
+
+
+def test_the_agent_messages_a_room_through_the_laptop(team):
+    from rigsby_server.memory import DeviceMemory
+
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    assert wait_for(lambda: joined(server, "asha", token("launch", "correct horse")), timeout=10)
+    lap["ben"].rooms.join("launch", "correct horse")
+    assert wait_for(lambda: len(lap["asha"].rooms.repo("launch").members()) == 2, timeout=10)
+    hub = server.profile("asha@example.com")
+    memory = DeviceMemory(hub.laptops, crypto.key_id(KEYS["asha"]))
+    assert "Room launch:" in memory.for_prompt() and memory.rooms
+    sent = memory.room_message("launch", "ben", "Deploy is done")
+    assert sent["to"] == ["ben@example.com"]
+    assert wait_for(lambda: [m["text"] for m in lap["ben"].rooms.messages("launch")] == ["Deploy is done"], timeout=15)
+    assert lap["ben"].rooms.messages("launch")[0]["via"] == "rigsby"
+    with pytest.raises(ValueError, match="Nobody in launch"):
+        memory.room_message("launch", "zed", "hi")
+
+
+def test_collaboration_md_keeps_its_name(team, tmp_path):
+    """A member's copy that renames or deletes collaboration.md (or adds other files) is refused."""
+    import subprocess
+
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    assert wait_for(lambda: joined(server, "asha", token("launch", "correct horse")), timeout=10)
+    lap["ben"].rooms.join("launch", "correct horse")
+    assert wait_for(lambda: lap["ben"].collab().startswith("# launch"), timeout=10)
+
+    ben = lap["ben"].rooms.repo("launch")
+    subprocess.run(["git", "-C", str(ben.path), "mv", "collaboration.md", "notes.md"], check=True)
+    subprocess.run(["git", "-C", str(ben.path), "commit", "-qm", "rename", "--author", "b <b@x>"], check=True,
+                   env={**__import__("os").environ, "GIT_COMMITTER_NAME": "b", "GIT_COMMITTER_EMAIL": "b@x"})
+    bundle = ben.bundle([])
+    asha = lap["asha"].rooms.repo("launch")
+    with pytest.raises(Exception, match="collaboration.md"):
+        asha.apply(bundle)
+    assert asha.read().startswith("# launch") and not (asha.path / "notes.md").exists()
+
+    # Deleted (or renamed) by hand on disk: put back, never synced as a deletion.
+    (asha.path / "collaboration.md").rename(asha.path / "renamed.md")
+    asha.commit_hand_edits()
+    assert asha.read().startswith("# launch")
+
+
+def _in_room(server, lap, room="launch", passkey="correct horse"):
+    lap["asha"].rooms.create(room, passkey, responsibilities="Backend")
+    assert wait_for(lambda: joined(server, "asha", token(room, passkey)), timeout=10)
+    lap["ben"].rooms.join(room, passkey, responsibilities="Design")
+    assert wait_for(lambda: lap["ben"].collab(room).startswith(f"# {room}"), timeout=10)
+    assert wait_for(lambda: len(lap["asha"].rooms.repo(room).members()) == 2, timeout=10)
+
+
+def test_leaving_keeps_only_a_read_only_snapshot_and_rejoining_starts_fresh(team):
+    server, lap = team
+    _in_room(server, lap)
+    a, b = lap["asha"].rooms, lap["ben"].rooms
+    a.save_collaboration("launch", lap["asha"].collab() + "- Before Ben left\n", None)
+    assert wait_for(lambda: "Before Ben left" in lap["ben"].collab(), timeout=15)
+
+    b.leave("launch")
+    assert not (b.directory / "launch").exists()                       # the live copy is gone
+    [snap] = b.snapshots("launch")
+    assert "Before Ben left" in (snap / "collaboration.md").read_text() and not (snap / ".git").exists()
+    assert all(not os.access(f, os.W_OK) for f in snap.rglob("*") if f.is_file())   # read-only
+    previous = b.listing()["previous"][0]
+    assert previous["snapshot"] == str(snap) and "Before Ben left" in previous["collaboration"]
+
+    # The room goes on without him: nothing reaches his backup, and he can't write to it.
+    assert wait_for(lambda: not joined(server, "ben", token("launch", "correct horse")), timeout=10)
+    a.save_collaboration("launch", lap["asha"].collab() + "- After Ben left\n", None)
+    a.send("launch", "Ben is gone")
+    time.sleep(1.5)
+    assert "After Ben left" not in b.describe("launch")["collaboration"] and b.messages("launch") == []
+    for attempt in (lambda: b.save_collaboration("launch", "x", None), lambda: b.send("launch", "hi"),
+                    lambda: b.set_responsibilities("launch", "x")):
+        with pytest.raises(ValueError, match="left it"):
+            attempt()
+    assert not (b.directory / "launch").exists()
+
+    # Joining again: a fresh copy from the members (everything since), the old backup kept as it was.
+    b.join("launch", "correct horse")
+    assert wait_for(lambda: "After Ben left" in lap["ben"].collab(), timeout=15)
+    assert "Before Ben left" in (snap / "collaboration.md").read_text()
+    assert "After Ben left" not in (snap / "collaboration.md").read_text()
+    assert [r["room"] for r in b.listing()["current"]] == ["launch"] and b.listing()["previous"] == []
+
+
+def test_a_different_room_with_the_same_id_never_gets_the_old_ones_data(team):
+    server, lap = team
+    _in_room(server, lap)
+    lap["asha"].rooms.save_collaboration("launch", lap["asha"].collab() + "- Asha's secret plan\n", None)
+    assert wait_for(lambda: "secret plan" in lap["ben"].collab(), timeout=15)
+    lap["ben"].rooms.leave("launch")
+    # Carol makes her own "launch" with another passkey (as before the server kept taken IDs); Ben joins hers.
+    room_ids.path().unlink()
+    lap["carol"].rooms.create("launch", "another passkey")
+    assert wait_for(lambda: joined(server, "carol", token("launch", "another passkey")), timeout=10)
+    lap["ben"].rooms.join("launch", "another passkey")
+    assert wait_for(lambda: len(lap["carol"].rooms.repo("launch").members()) == 2, timeout=15)
+    time.sleep(1)
+    assert "secret plan" not in lap["ben"].collab() and "secret plan" not in lap["carol"].collab()
+    assert lap["ben"].rooms.describe("launch")["owner"] == "carol@example.com"
+
+
+def test_two_rooms_created_with_the_same_id_and_passkey_never_merge(team):
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    lap["asha"].rooms.save_collaboration("launch", "# launch\n\n- Asha's room\n", None)
+    lap["asha"].link.close()                                              # nobody online to say it exists
+    room_ids.path().unlink()                                              # and a server without the list of IDs
+    time.sleep(0.05)
+    lap["ben"].rooms.create("launch", "correct horse")                    # so Ben can create "the same" room
+    lap["ben"].rooms.save_collaboration("launch", "# launch\n\n- Ben's room\n", None)
+    lap["asha"].link = ServerLink(lap["asha"].link.settings)
+    lap["asha"].link.memory_repo_factory = lambda: lap["asha"].memory
+    lap["asha"].link.take_rooms(lap["asha"].rooms)
+    lap["asha"].link.connect()
+    assert wait_for(lambda: lap["ben"].rooms.describe("launch")["duplicate_of"], timeout=15)
+    assert lap["ben"].rooms.describe("launch")["duplicate_of"]["owner"] == "asha@example.com"   # his is the newer
+    assert lap["asha"].rooms.describe("launch")["duplicate_of"] is None
+    assert "Ben's room" not in lap["asha"].collab() and "Asha's room" not in lap["ben"].collab()
+
+
+def test_room_ids_are_unique_on_the_server_even_with_everyone_offline(team):
+    from rigsby_client.rooms import id_hash
+
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    lap["asha"].link.close()                                              # nobody of hers online
+    for passkey in ("correct horse", "another passkey"):
+        with pytest.raises(ValueError, match="already taken on this server"):
+            lap["carol"].rooms.create("launch", passkey)
+    assert not (lap["carol"].rooms.directory / "launch").exists() and lap["carol"].rooms.all() == {}
+    stored = room_ids.path().read_text()
+    assert id_hash("launch") in stored and "launch" not in stored and "horse" not in stored   # only the hash
+    lap["carol"].rooms.create("launch-2", "another passkey")              # another ID is fine
+
+
+def test_an_ended_temporary_rooms_id_is_free_again(team):
+    server, lap = team
+    lap["asha"].rooms.create("standup", "correct horse", hours=0.0003)    # about a second
+    with pytest.raises(ValueError, match="already taken"):
+        lap["ben"].rooms.create("standup", "another passkey")
+    from rigsby_client.rooms import id_hash
+    assert wait_for(lambda: not room_ids.taken(id_hash("standup")), timeout=10)
+    lap["ben"].rooms.create("standup", "another passkey")
+    assert room_ids.forget_ended() == 0                                   # Ben's is permanent
+
+
+def test_rooms_from_before_the_list_are_recorded_when_their_laptops_connect(team):
+    from rigsby_client.rooms import id_hash
+
+    server, lap = team
+    lap["asha"].rooms.create("launch", "correct horse")
+    room_ids.path().unlink()                                              # as on a server from before
+    lap["asha"].rooms.announce()
+    assert room_ids.taken(id_hash("launch"))
+    with pytest.raises(ValueError, match="already taken"):
+        lap["carol"].rooms.create("launch", "another passkey")
+
+
+def test_an_older_server_without_the_list_still_lets_rooms_be_created(team, monkeypatch):
+    server, lap = team
+    real = lap["asha"].rooms._request
+
+    def older(method, params, timeout=60):
+        if method == "rooms.claim":
+            raise RemoteError("unknown_method", "unknown method 'rooms.claim'")
+        return real(method, params, timeout)
+
+    monkeypatch.setattr(lap["asha"].rooms, "_request", older)
+    lap["asha"].rooms.create("launch", "correct horse")
+    assert "launch" in lap["asha"].rooms.all()

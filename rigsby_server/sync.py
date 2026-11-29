@@ -91,7 +91,7 @@ class MemorySync:
             status = self._transfer(source, target, states[target]["commits"])
             if status is None:
                 break
-            if status == "deferred":
+            if status in ("deferred", "refused"):   # refused: a room copy that isn't the same room (rooms.py)
                 deferred.add(pair)
                 continue
             outcome["transfers"] += 1
