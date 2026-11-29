@@ -37,6 +37,7 @@ class DeviceMemory:
         self.origin = origin
         self.sync = sync
         self._last = ""
+        self._rooms = ""
 
     def _devices(self) -> list[str]:
         online = self.laptops.connected()
@@ -46,11 +47,19 @@ class DeviceMemory:
         """Read fresh for every decision, so edits apply mid-run; the last copy if no device answers."""
         for key_id in self._devices():
             try:
-                self._last = str((self.laptops.request(key_id, "memory.read", timeout=10) or {}).get("text", ""))
+                reply = self.laptops.request(key_id, "memory.read", timeout=10) or {}
+                self._last = str(reply.get("text", ""))
+                self._rooms = str(reply.get("rooms") or "")
                 break
             except (ChannelClosed, RemoteError, TimeoutError) as e:
                 log.info("Memory read from %s failed: %s", key_id, e)
-        return notes.for_prompt(self._last)
+        text = notes.for_prompt(self._last)
+        rooms = self._rooms
+        if rooms:
+            # The rooms this profile is in (rooms with other people's Rigsbys): who is in each, what each is
+            # responsible for, and the room's shared collaboration.md.
+            text = (text + "\n\n" if text else "") + "Rooms you are in with other people:\n" + rooms
+        return text
 
     def add(self, note: str) -> str:
         note = notes.clean_note(note)

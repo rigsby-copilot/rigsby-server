@@ -44,6 +44,7 @@ from rigsby_server import mail
 from rigsby_server.activity import Activity
 from rigsby_server.enrollment import Enrollment
 from rigsby_server.profiles import LEGACY, ProfileHub, Profiles
+from rigsby_server.rooms import RoomRegistry
 from rigsby_server.runs import default_orchestrator
 
 DEFAULT_PORT = 8770
@@ -66,13 +67,22 @@ class RigsbyServer:
         self.enrollment = Enrollment(mail.from_env() if mailer == "env" else mailer, self.activity)
         self.profiles = Profiles(activity=self.activity, model=model, max_steps=max_steps,
                                  make_orchestrator=make_orchestrator)
+        self.rooms = RoomRegistry(self.profiles, self.activity)
         self.profiles.on_new = self._new_profile
         self.legacy = self.profiles.get(LEGACY)
         self._server = None
         self._thread: threading.Thread | None = None
 
     def _new_profile(self, hub: ProfileHub) -> None:
-        """Called once per profile, when it is first used (rooms.py adds itself here)."""
+        """Called once per profile, when it is first used: the phone's room screen (rooms.py)."""
+
+        def phone_event(hub: ProfileHub, name: str) -> None:
+            if name == "rooms":
+                self.rooms.to_phone(hub)
+            elif name == "room_action":
+                self.rooms.from_phone(hub)
+
+        hub.on_phone_event = phone_event
 
     # The legacy profile's parts, under the names they had when the server served one profile (tests,
     # and servers whose devices signed in before profiles existed).
@@ -141,18 +151,23 @@ class RigsbyServer:
             self.enrollment.handle(ws)
             return
         role = ROLES[path]
+        found: list[devices.Device] = []   # the device, looked up once during the handshake
+
+        def key_for(key_id: str) -> bytes | None:
+            device = devices.find(role, key_id)
+            if device is not None:
+                found.append(device)
+            return device.key if device is not None else None
+
         try:
-            key, hello, challenge = server_side(ws, role, lambda key_id: _key(role, key_id))
+            key, hello, challenge = server_side(ws, role, key_for)
         except HandshakeError as e:
             log.warning("Refused a %s connection from %s: %s", role, ws.remote_address, e)
             self.activity.refused(role)
             ws.close(CLOSE_UNAUTHORIZED, str(e)[:120])
             return
         key_id = str(hello.get("key_id"))
-        hub = self.profiles.for_device(role, key_id)
-        if hub is None:   # unpaired between the handshake and now
-            ws.close(CLOSE_UNAUTHORIZED, "unknown device")
-            return
+        hub = self.profiles.get(found[-1].email)
         log.info("%s %s connected from %s", role.capitalize(), key_id, ws.remote_address)
         self.activity.connected(role)
         try:
@@ -175,7 +190,8 @@ class RigsbyServer:
             self.activity.disconnected(role)
 
     def _laptop_gone(self, hub: ProfileHub, key_id: str) -> None:
-        """A laptop connection ended (rooms.py forgets what it announced)."""
+        """A laptop connection ended: forget the rooms it announced, once it has no connection left."""
+        self.rooms.gone(hub, key_id)
 
     # --- laptop requests --------------------------------------------------------------------------
 
@@ -208,13 +224,12 @@ class RigsbyServer:
         return {method: logged(method, handler) for method, handler in handlers.items()}
 
     def _extra_laptop_methods(self, hub: ProfileHub, key_id: str) -> dict[str, Any]:
-        """Requests that reach beyond the laptop's profile (rooms.py)."""
-        return {}
+        """Requests that reach beyond the laptop's profile: only through a room it presented (rooms.py)."""
+        return {
+            "rooms.announce": lambda p: self.rooms.announce(hub, key_id, p),
+            "rooms.check": lambda p: self.rooms.check(hub, key_id, p),
+            "room.sync": lambda p: self.rooms.sync(hub, key_id, p),
+        }
 
     def status(self) -> dict[str, Any]:
         return self.legacy.status()
-
-
-def _key(role: str, key_id: str) -> bytes | None:
-    device = devices.find(role, key_id)
-    return device.key if device is not None else None

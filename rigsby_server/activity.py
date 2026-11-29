@@ -125,6 +125,9 @@ class Activity:
     def memory_synced(self, how: str) -> None:
         self.add("Server", "synced the memory between devices" + (" (merged)" if how == "merged" else ""))
 
+    def room_synced(self) -> None:
+        self.add("Server", "synced a room's shared notes between its members")
+
     def clipboard_shared(self, actor: str) -> None:
         self.add(actor, "shared its clipboard with the other devices")
 
