@@ -205,15 +205,41 @@ def test_non_slack_task_uses_the_phone_from_the_start():
     assert "PHONE: not looked at" not in reasoner.prompts[0][-1]["text"]
 
 
-def test_without_slack_the_actions_are_not_offered_and_fail_cleanly():
+def test_without_slack_the_run_stops_instead_of_using_the_phone():
+    phone = FakePhone()
+    reasoner = ScriptedReasoner([decision({"type": "slack_send", "to": "myself", "text": "hello"})])
+    task = Orchestrator(phone, reasoner, AutoUI(), slack=None).run("message hello to myself on Slack")
+    assert "slack_send" not in reasoner.system_prompts[0]
+    assert task.status == TaskStatus.FAILED and "rigsby slack setup" in task.summary
+    assert phone.calls == []
+
+
+def test_without_slack_opening_the_slack_app_on_the_phone_stops_too():
     phone = FakePhone()
     reasoner = ScriptedReasoner([
-        decision({"type": "slack_send", "to": "U1", "text": "hi"}),
-        decision({"type": "fail", "summary": "no slack"}),
+        decision({"type": "launch_app", "app": "Slack"}),
+        decision({"type": "launch_app", "app": "Slack"}),
     ])
-    task = Orchestrator(phone, reasoner, AutoUI(), slack=None).run("tell Ravi on Slack hi")
-    assert "slack_send" not in reasoner.system_prompts[0]
-    assert "not set up" in task.steps[0].result.message and "rigsby slack setup" in task.steps[0].result.message
+    task = Orchestrator(phone, reasoner, AutoUI(), slack=None).run("tell Ravi on Slack I'm late")
+    assert task.status == TaskStatus.FAILED and "rigsby slack setup" in task.summary
+    assert phone.calls == []
+
+
+def test_without_slack_the_phone_is_used_when_asked_for():
+    phone = FakePhone()
+    reasoner = ScriptedReasoner([
+        decision({"type": "launch_app", "app": "Slack"}),
+        decision({"type": "done", "summary": "opened"}),
+    ])
+    task = Orchestrator(phone, reasoner, AutoUI(), slack=None).run("open Slack on my phone")
+    assert task.status == TaskStatus.COMPLETED                 # not stopped: the user asked for the phone
+    assert all("rigsby slack setup" not in (s.result.message or "") for s in task.steps)
+
+
+def test_a_note_about_slack_still_works_without_slack():
+    reasoner = ScriptedReasoner([decision({"type": "done", "summary": "noted"})])
+    task = Orchestrator(FakePhone(), reasoner, AutoUI(), slack=None).run("remember to use the Acme Slack")
+    assert task.status == TaskStatus.COMPLETED
 
 
 # --- sign-off ------------------------------------------------------------------------------

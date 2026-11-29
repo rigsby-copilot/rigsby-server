@@ -40,6 +40,11 @@ USER_WAIT_SECONDS = 300.0
 # decision), whereas a miss here wakes and unlocks the phone for a laptop-only task.
 # Spoken commands are transcribed, so include common mishearings ("git hub", "slag").
 _MENTIONS_SLACK = re.compile(r"\b(slack|slag|slacks)\b", re.IGNORECASE)
+# "…on my phone": the user asked for the phone itself, e.g. the Slack app there.
+_MENTIONS_PHONE = re.compile(r"\b(phone|mobile|android)\b", re.IGNORECASE)
+SLACK_NOT_SET_UP = ("Slack isn't set up for your profile, so Rigsby didn't use your phone's Slack app instead. "
+                    "Set it up on a laptop: rigsby slack setup. To use the Slack app on your phone, say so "
+                    "(e.g. \u201con my phone\u201d).")
 # Commands that only ask to lock the phone: done directly, without asking Claude (saves ~5s).
 _ONLY_LOCK = re.compile(
     r"^(?:please\s+)?(?:lock|lock up|turn off)\s+(?:the\s+|my\s+)?(?:phone|screen|device|mobile)"
@@ -226,6 +231,14 @@ class Orchestrator:
                 want_screenshot = self.always_screenshot or decision.see_screen_next
                 continue
 
+            if self._slack_missing(action, task.objective):
+                # Never fall back to driving the phone's Slack app unasked: stop and say what to set up.
+                step.result = StepResult(False, SLACK_NOT_SET_UP)
+                ctx.add_step(step)
+                self.ui.result(step)
+                task.finish(TaskStatus.FAILED, SLACK_NOT_SET_UP)
+                return
+
             if obs is None and action.type in NEEDS_PHONE:
                 # The model has not seen the phone yet, so it cannot have aimed this action: connect,
                 # show it the screen, and let it choose again.
@@ -364,10 +377,20 @@ class Orchestrator:
         else:
             ctx.task.finish(TaskStatus.FAILED, f"Could not lock the phone: {step.result.message}")
 
+    def _slack_missing(self, action, objective: str) -> bool:
+        """A Slack action, or opening Slack on the phone, while Slack isn't set up and the user didn't ask
+        for the phone."""
+        if self.slack is not None or _MENTIONS_PHONE.search(objective):
+            return False
+        if action.type in SLACK_ACTIONS:
+            return True
+        target = str(action.get("app") or action.get("query") or "") if action.type in ("launch_app", "find_app") else ""
+        return "slack" in target.lower()
+
     def _slack(self, action, decision: planner.Decision) -> StepResult:
         if self.slack is None:
             return StepResult(False, "Slack is not set up for this profile (on a laptop: `rigsby slack setup`); "
-                                     "use the Slack app on the phone.")
+                                     "the user asked for the phone, so use the Slack app there.")
         if action.type == "slack_lookup":
             if self.dry_run:
                 return StepResult(True, "dry run: not executed")
