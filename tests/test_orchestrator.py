@@ -318,7 +318,7 @@ def test_selected_text_is_typed_exactly_and_shown_on_approval():
         decision({"type": "done", "summary": "sent"}),
     ])
     ui = AutoUI()
-    task = Orchestrator(phone, reasoner, ui).run("send this to Ravi on Slack", selected_text=SELECTION)
+    task = Orchestrator(phone, reasoner, ui).run("send this to Ravi on WhatsApp", selected_text=SELECTION)
     assert task.status == TaskStatus.COMPLETED
     assert phone.calls == [("type", SELECTION, False)]
     assert SELECTION.splitlines()[0] in ui.confirmations[0][0]   # the user approves the real text
