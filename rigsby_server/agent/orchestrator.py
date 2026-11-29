@@ -103,8 +103,10 @@ class Orchestrator:
         atlas: Atlas | None = None,
         memory=None,
         jobs=None,
+        run_root=None,
     ):
         self.phone = phone
+        self.run_root = run_root  # where this run's log and screenshots go (a profile's folder)
         # Where the user's notes come from and go to (on the server: their devices, see memory.py).
         self.memory = memory or NoMemory()
         self.reasoner = reasoner
@@ -151,7 +153,7 @@ class Orchestrator:
             if not device.accessibility_connected:
                 task.finish(TaskStatus.FAILED, "The Rigsby accessibility service is not enabled on the phone.")
                 return task
-        ctx = TaskContext(task, device)
+        ctx = TaskContext(task, device, self.run_root)
         if spoken:
             ctx.note(
                 "The objective was spoken and transcribed automatically, so words (especially app, product "

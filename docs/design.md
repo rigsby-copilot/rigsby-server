@@ -78,6 +78,18 @@ Paired devices in `config_dir()/server/devices.json` (mode `0600`): one phone (a
 Signing devices in with an emailed code (`WS /ws/enroll`, protocol in `rigsby_core/enroll.py`). The code and the server's ECDH key live only in memory for one connection (10 minutes, 5 tries). Codes go only to emails in `profile.json`; other emails get the same reply and no mail. `RateLimiter` allows one code per email every 30 s, 6 an hour, 40 an hour overall. `mail.py` sends through Resend (`RESEND_API_KEY`, from `no-reply@rigsby.rahulbaradol.in`), or prints codes with `RIGSBY_MAIL=console`.
 
 
+## Profiles (`profiles.py`, `profile.py`)
+
+Each email on the allowlist (`profile.py`) is its own profile. `Profiles` creates a `ProfileHub` per email
+on first use; a hub holds what used to be the whole server: `PhoneLink`, `Laptops`, `MemorySync`, `Runs`
+(one at a time per profile), `Clipboard`, `JobRelay`, `PhoneVoice` and `PhoneAsker`. `RigsbyServer`
+keeps sign-in, the activity log and routing: after the handshake a connection goes to the hub of its
+device's email (`devices.find`). Devices without an email (paired before profiles) form the legacy
+profile `""`, which the server's old attribute names (`server.phone`, `server.runs`, …) still point at.
+Run history is per profile (`runs/profiles/<sha256(email)[:16]>/`); owners also see the runs from before
+profiles. Only owners' runs get the connectors (`default_orchestrator(connectors=...)`), and only an
+owner profile receives the server's old `memory.md`.
+
 ## Memory (`memory.py`, `sync.py`)
 
 The server keeps no memory. Each device holds `memory.md` in a git repository (`rigsby_client/memory_repo.py`).

@@ -93,7 +93,7 @@ Devices sign in with a 6-digit code emailed from `no-reply@rigsby.rahulbaradol.i
 3. Allow your email, and check that mail arrives:
 
    ```bash
-   rigsby-server profile add you@example.com
+   rigsby-server profile add you@example.com --owner
    set -a; . /etc/rigsby/env; set +a; rigsby-server mail-test you@example.com
    ```
 

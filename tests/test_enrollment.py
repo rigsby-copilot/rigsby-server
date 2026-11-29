@@ -106,7 +106,7 @@ def test_the_phone_signs_in_too_and_replaces_the_old_phone():
     first, _ = sign_in(server, "you@example.com", MailedCode(mailer), role="phone")
     server.enrollment.limiter = RateLimiter()   # skip the 30 s wait between codes
     second, _ = sign_in(server, "you@example.com", MailedCode(mailer), role="phone")
-    assert devices.phone().key_id == crypto.key_id(second) != crypto.key_id(first)
+    assert devices.phone("you@example.com").key_id == crypto.key_id(second) != crypto.key_id(first)
     server.stop()
 
 

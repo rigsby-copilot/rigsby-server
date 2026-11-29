@@ -1,4 +1,4 @@
-"""Runs on the server: one at a time (there is one phone), each on its own thread.
+"""Runs on the server: one at a time per profile (it has one phone), each on its own thread.
 
 A laptop starts a run with `run.start`; the run's progress and questions go to the laptops through
 RemoteUI, and `run.finished` carries the final task. Finished runs are remembered briefly so a laptop
@@ -97,12 +97,15 @@ class RunJobs:
 
 
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
-                         max_steps: int, memory=None, jobs=None) -> Orchestrator:
+                         max_steps: int, memory=None, jobs=None, run_root=None, connectors: bool = True) -> Orchestrator:
+    """`connectors`: whether this run may use the server's Slack, GitHub and Atlas (owner profiles only)."""
     from rigsby_server.agent.claude import ClaudeCLI
 
     return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
-                        slack=SlackConnector.from_config(), github=GitHub.from_config(),
-                        atlas=Atlas.from_config(), memory=memory, jobs=jobs)
+                        slack=SlackConnector.from_config() if connectors else None,
+                        github=GitHub.from_config() if connectors else None,
+                        atlas=Atlas.from_config() if connectors else None, memory=memory, jobs=jobs,
+                        run_root=run_root)
 
 
 class Runs:
@@ -119,6 +122,10 @@ class Runs:
         self.jobs = None  # the JobRelay (jobs.py), set by the server: runs may hand work to Claude Code
         self.phone_asker = None  # phone_voice.PhoneAsker: a run started on the phone asks there
         self.on_finished: Callable[[Run], None] | None = None  # e.g. tell the phone how its voice command ended
+        self.email = ""            # the profile (profiles.py): its phone, run folder and connectors
+        self.run_root = None       # where its runs are written (None: the default runs folder)
+        self.connectors = True     # may its runs use the server's connectors (owners only)
+        self.memory_extra = None   # adds to what a run reads from memory (rooms: the rooms' notes)
         self._lock = threading.Lock()
         self._current: Run | None = None
         self._finished: OrderedDict[str, Run] = OrderedDict()
@@ -158,8 +165,12 @@ class Runs:
                       phone_asker=self.phone_asker if run.origin == PHONE_ORIGIN else None)
         self.activity.run_started()
         try:
-            phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None
+            phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone(self.email) is not None else None
             extra = {"jobs": RunJobs(self.jobs, run.origin)} if self.jobs is not None else {}
+            if self.run_root is not None:
+                extra["run_root"] = self.run_root
+            if not self.connectors:
+                extra["connectors"] = False
             orchestrator = self.make_orchestrator(phone, ui, run.cancel, model=params.get("model") or self.model,
                                                   max_steps=int(params.get("max_steps") or self.max_steps),
                                                   memory=DeviceMemory(self.laptops, run.origin, self.sync), **extra)

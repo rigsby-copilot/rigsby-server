@@ -28,7 +28,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("No email can sign in yet: rigsby-server profile add you@example.com")
     if mail.from_env() is None:
         print("Sign-in codes cannot be emailed: set RESEND_API_KEY (or RIGSBY_MAIL=console to print them, for testing)")
-    if devices.phone() is None:
+    if not any(d.role == "phone" for d in devices.load()):
         print("No phone signed in yet: in Rigsby Operator, Sign in with email")
     if not any(d.role == "laptop" for d in devices.load()):
         print("No laptop signed in yet: on the laptop, rigsby setup")
@@ -47,15 +47,19 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
     try:
         if args.action == "add":
-            print(f"{profile.add(args.email)} can now sign devices in.")
+            email = profile.add(args.email, owner=args.owner)
+            print(f"{email} can now sign devices in, as its own profile" +
+                  (" (an owner: its runs may use this server's connectors)." if args.owner else "."))
         elif args.action == "remove":
             print("Removed." if profile.remove(args.email) else "That email is not on the profile.")
             print("Devices it already signed in stay signed in; remove them with `rigsby-server unpair KEY_ID`.")
     except EnrollError as e:
         print(e.message)
         return 1
-    emails = profile.emails()
-    print("Emails that can sign in: " + (", ".join(emails) if emails else "none yet (rigsby-server profile add EMAIL)"))
+    emails, owners = profile.emails(), set(profile.owners())
+    print("Emails that can sign in (each its own profile): " +
+          (", ".join(e + (" (owner)" if e in owners else "") for e in emails) if emails
+           else "none yet (rigsby-server profile add EMAIL --owner)"))
     return 0
 
 
@@ -241,12 +245,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-steps", type=int, default=25)
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("profile", help="the emails that may sign devices in")
+    p = sub.add_parser("profile", help="the emails that may sign devices in (each its own profile)")
     psub = p.add_subparsers(dest="action")
     psub.add_parser("list", help="show them (default)")
     for action in ("add", "remove"):
         pa = psub.add_parser(action, help=f"{action} an email")
         pa.add_argument("email")
+        if action == "add":
+            pa.add_argument("--owner", action="store_true",
+                            help="yours: its runs may use this server's connectors (Slack, GitHub, Atlas)")
     p.set_defaults(func=cmd_profile, action=None)
 
     p = sub.add_parser("mail-test", help="email a test sign-in code (checks RESEND_API_KEY and the sender domain)")

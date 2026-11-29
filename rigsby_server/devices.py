@@ -1,4 +1,4 @@
-"""Devices signed in to this server: one phone and any number of laptops.
+"""Devices signed in to this server, by profile (their email): one phone and any number of laptops each.
 
 Each device's key comes from signing in with an emailed code (enrollment.py); devices paired with the
 older pairing codes keep working. Stored in config_dir()/server/devices.json with mode 0600 (it holds
@@ -61,16 +61,18 @@ def find(role: str, key_id: str) -> Device | None:
     return next((d for d in load() if d.role == role and d.key_id == key_id), None)
 
 
-def phone() -> Device | None:
-    return next((d for d in load() if d.role == "phone"), None)
+def phone(email: str = "") -> Device | None:
+    """The phone of the profile `email` ("" is the legacy profile: devices from before profiles)."""
+    return next((d for d in load() if d.role == "phone" and d.email == email), None)
 
 
 def add(role: str, key: bytes, name: str, email: str = "") -> Device:
-    """Adds a device. A new phone replaces the old one; laptops accumulate."""
+    """Adds a device. A profile's new phone replaces its old one; laptops accumulate."""
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
     device = Device(role, crypto.key_id(key), crypto.b64(key), name, time.time(), email)
-    keep = [d for d in load() if d.key_id != device.key_id and not (role == "phone" and d.role == "phone")]
+    keep = [d for d in load() if d.key_id != device.key_id
+            and not (role == "phone" and d.role == "phone" and d.email == email)]
     _save(keep + [device])
     return device
 
