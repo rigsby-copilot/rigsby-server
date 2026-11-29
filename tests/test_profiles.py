@@ -154,7 +154,7 @@ def test_a_profile_json_from_before_still_loads(home):
     path.write_text(json.dumps({"emails": [ASHA, BEN], "owners": [ASHA]}))
     assert profile.emails() == [ASHA, BEN]
     profile.add("carol@example.com")
-    assert json.loads(path.read_text()) == {"emails": [ASHA, BEN, "carol@example.com"]}
+    assert json.loads(path.read_text()) == {"emails": [ASHA, BEN, "carol@example.com"], "allowlist": True}
 
 
 def test_keys_come_from_the_starting_laptop_first_then_the_profiles_others():

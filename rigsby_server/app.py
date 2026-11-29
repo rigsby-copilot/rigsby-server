@@ -37,9 +37,10 @@ from typing import Any, Callable
 
 from websockets.sync.server import ServerConnection, serve
 
-from rigsby_core.channel import Peer
+from rigsby_core.channel import Peer, RemoteError
+from rigsby_core.connection import OperatorError
 from rigsby_core.handshake import CLOSE_UNAUTHORIZED, HandshakeError, server_side
-from rigsby_server import devices
+from rigsby_server import devices, profile
 from rigsby_server import mail
 from rigsby_server.activity import Activity
 from rigsby_server.enrollment import Enrollment
@@ -53,6 +54,10 @@ ROLES = {"/ws/phone": "phone", "/ws/laptop": "laptop"}
 ENROLL_PATH = "/ws/enroll"
 
 log = logging.getLogger("rigsby.server")
+
+ALLOWLIST_CHECK_S = 3.0
+NOT_ALLOWED = ("This Rigsby server now lets only the people on its allowlist sign in, and your email isn't "
+               "on it, so this device was signed out. Your memory and data stay on it.")
 
 
 class RigsbyServer:
@@ -72,6 +77,7 @@ class RigsbyServer:
         self.legacy = self.profiles.get(LEGACY)
         self._server = None
         self._thread: threading.Thread | None = None
+        self._guard_stop = threading.Event()
 
     def _new_profile(self, hub: ProfileHub) -> None:
         """Called once per profile, when it is first used: the phone's room screen (rooms.py)."""
@@ -106,6 +112,7 @@ class RigsbyServer:
         self.port = self._server.socket.getsockname()[1]
         self._thread = threading.Thread(target=self._server.serve_forever, name="rigsby-server", daemon=True)
         self._thread.start()
+        threading.Thread(target=self._guard_allowlist, name="rigsby-allowlist", daemon=True).start()
         return self
 
     def serve_forever(self) -> None:
@@ -118,6 +125,7 @@ class RigsbyServer:
             self.stop()
 
     def stop(self) -> None:
+        self._guard_stop.set()
         if self._server is not None:
             self._server.shutdown()
             self._server = None
@@ -168,6 +176,10 @@ class RigsbyServer:
             return
         key_id = str(hello.get("key_id"))
         hub = self.profiles.get(found[-1].email)
+        if hub.email != LEGACY and not profile.allowed(hub.email):
+            # Signed in while the allowlist was off, and it's on now: sign it out once it's connected.
+            threading.Thread(target=self._sign_out_when_connected, args=(hub, role, key_id), daemon=True,
+                             name="rigsby-sign-out").start()
         log.info("%s %s connected from %s", role.capitalize(), key_id, ws.remote_address)
         self.activity.connected(role)
         try:
@@ -188,6 +200,67 @@ class RigsbyServer:
         finally:
             log.info("%s %s disconnected", role.capitalize(), key_id)
             self.activity.disconnected(role)
+
+    # --- the allowlist ------------------------------------------------------------------------------
+
+    def _guard_allowlist(self) -> None:
+        """`rigsby-server allowlist on` runs in another process: notice it here within a few seconds and
+        sign out the connected devices whose email is no longer allowed. A device that is offline then
+        is signed out when it next connects."""
+        while not self._guard_stop.wait(ALLOWLIST_CHECK_S):
+            try:
+                self.enforce_allowlist()
+            except Exception:  # noqa: BLE001 - keep guarding
+                log.exception("Checking the allowlist failed")
+
+    def enforce_allowlist(self) -> int:
+        """Sign out every connected device of a profile that may no longer sign in; how many."""
+        count = 0
+        for hub in self.profiles.all():
+            if hub.email == LEGACY or profile.allowed(hub.email):
+                continue
+            for key_id in hub.laptops.connected():
+                self.sign_out(hub, "laptop", key_id)
+                count += 1
+            if hub.phone.connected:
+                phone = devices.phone(hub.email)
+                self.sign_out(hub, "phone", phone.key_id if phone else "")
+                count += 1
+        return count
+
+    def sign_out(self, hub: ProfileHub, role: str, key_id: str) -> None:
+        """Tell the device it is signed out (it deletes its key and keeps its data), forget its key, and
+        end its connections."""
+        message = {"reason": NOT_ALLOWED}
+        if role == "laptop":
+            peers = hub.laptops._of(key_id)
+            for peer in peers:
+                try:
+                    peer.notify("account.signed_out", message)
+                except Exception:  # noqa: BLE001
+                    pass
+            if key_id:
+                devices.remove(key_id)
+            time.sleep(0.5)   # let the notice go out before the connection ends
+            for peer in peers:
+                peer.close()
+        else:
+            try:
+                hub.phone.call("/account/signed_out", message, timeout=10)
+            except OperatorError:
+                pass
+            if key_id:
+                devices.remove(key_id)
+            hub.phone.close()
+        log.info("Signed out a %s whose email is not on the allowlist", role)
+
+    def _sign_out_when_connected(self, hub: ProfileHub, role: str, key_id: str) -> None:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (key_id in hub.laptops.connected()) if role == "laptop" else hub.phone.connected:
+                self.sign_out(hub, role, key_id)
+                return
+            time.sleep(0.05)
 
     def _laptop_gone(self, hub: ProfileHub, key_id: str) -> None:
         """A laptop connection ended: forget the rooms it announced, once it has no connection left."""
@@ -217,6 +290,8 @@ class RigsbyServer:
 
         def logged(method: str, handler):
             def run(p: dict[str, Any]):
+                if hub.email != LEGACY and not profile.allowed(hub.email):   # until it is signed out
+                    raise RemoteError("not_allowed", NOT_ALLOWED)
                 self.activity.laptop_request(method, p)
                 return handler(p)
             return run

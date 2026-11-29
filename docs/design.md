@@ -86,6 +86,11 @@ on first use; a hub holds what used to be the whole server: `PhoneLink`, `Laptop
 keeps sign-in, the activity log and routing: after the handshake a connection goes to the hub of its
 device's email (`devices.find`). Devices without an email (paired before profiles) form the legacy
 profile `""`, which the server's old attribute names (`server.phone`, `server.runs`, …) still point at.
+The allowlist (`profile.py`) can be switched off (`"allowlist": false`), letting any email sign in.
+`RigsbyServer` re-reads it every few seconds (`enforce_allowlist`). A connected device of an email that
+is no longer allowed gets `account.signed_out` (laptops; the event) or `/account/signed_out` (the phone).
+Then its key is removed and its connections close. A device that is offline is signed out when it next
+connects, and until then its requests are refused with `not_allowed`.
 Run history is per profile (`runs/profiles/<sha256(email)[:16]>/`). No profile is special. Each run
 borrows its profile's Slack, GitHub and Atlas keys from that profile's laptops (`runs.connector_keys`:
 `connectors.get`, the starting laptop first) and passes them to `default_orchestrator(keys=...)`. They

@@ -2,6 +2,7 @@
 
     rigsby-server serve                     run the server (phone and laptops connect to it)
     rigsby-server profile [add|remove EMAIL] the emails that may sign devices in (codes are emailed)
+    rigsby-server allowlist [on|off]        only those emails (on, the default), or any email (off)
     rigsby-server mail-test EMAIL           send a test code, to check the Resend setup
     rigsby-server devices | unpair KEY_ID   signed-in devices
 
@@ -25,7 +26,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     logging.getLogger("websockets").setLevel(logging.WARNING)
     from rigsby_server import mail, profile
 
-    if not profile.emails():
+    if not profile.enabled():
+        print("The allowlist is off: any email can sign in (rigsby-server allowlist on)")
+    elif not profile.emails():
         print("No email can sign in yet: rigsby-server profile add you@example.com")
     if mail.from_env() is None:
         print("Sign-in codes cannot be emailed: set RESEND_API_KEY (or RIGSBY_MAIL=console to print them, for testing)")
@@ -59,6 +62,38 @@ def cmd_profile(args: argparse.Namespace) -> int:
     emails = profile.emails()
     print("Emails that can sign in (each its own profile): " +
           (", ".join(emails) if emails else "none yet (rigsby-server profile add EMAIL)"))
+    return 0
+
+
+def cmd_allowlist(args: argparse.Namespace) -> int:
+    from rigsby_server import profile
+
+    listed = profile.emails()
+    outside = [d for d in devices.load() if d.email and d.email not in listed]
+    if args.state == "off":
+        profile.set_enabled(False)
+        print("The allowlist is off: any email can sign in now, each as its own profile.")
+        return 0
+    if args.state == "on":
+        if outside and not profile.enabled():
+            print("Turning the allowlist on signs these devices out (their data stays on them):")
+            for d in outside:
+                print(f"  {d.role:6} {d.name or d.key_id}  ({d.email})")
+            if not args.yes and input("Turn it on? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Left off.")
+                return 1
+        profile.set_enabled(True)
+        print("The allowlist is on: only these emails can sign in: " + (", ".join(listed) or "none yet"))
+        if outside:
+            print("Devices online are signed out within a few seconds; the others when they next connect.")
+        return 0
+    print(f"Allowlist: {'on' if profile.enabled() else 'off (any email can sign in)'}")
+    print("On the list: " + (", ".join(listed) or "none"))
+    if outside:
+        verb = "would be signed out if you turn it on" if not profile.enabled() else "will be signed out when they connect"
+        print(f"Devices of emails not on the list ({verb}):")
+        for d in outside:
+            print(f"  {d.role:6} {d.name or d.key_id}  ({d.email})")
     return 0
 
 
@@ -114,6 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
         pa = psub.add_parser(action, help=f"{action} an email")
         pa.add_argument("email")
     p.set_defaults(func=cmd_profile, action=None)
+
+    p = sub.add_parser("allowlist", help="only the emails on the list may sign in (on), or any email (off)")
+    p.add_argument("state", nargs="?", choices=["on", "off"], help="omit to show it")
+    p.add_argument("--yes", action="store_true", help="turn it on without asking, signing out who isn't listed")
+    p.set_defaults(func=cmd_allowlist)
 
     p = sub.add_parser("mail-test", help="email a test sign-in code (checks RESEND_API_KEY and the sender domain)")
     p.add_argument("email")
