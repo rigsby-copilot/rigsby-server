@@ -109,7 +109,7 @@ Devices paired with the older pairing codes keep working.
 
 ## 7. Connectors and memory
 
-Nothing to set up here. Slack (webhooks), GitHub (a token) and Atlas (its URL and token) are each
+Nothing to set up here. Slack (your agent app's tokens), GitHub (a token) and Atlas (its URL and token) are each
 profile's own and stay on its laptops (`rigsby slack|github|atlas` on a laptop); the server borrows
 them for a run and stores none.
 The memory lives on your devices, not here: an old `~/.config/rigsby/memory.md` on the server is handed to the first laptop that syncs and then deleted.

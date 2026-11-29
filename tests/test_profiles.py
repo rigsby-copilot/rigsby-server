@@ -109,7 +109,7 @@ class Agent:
         return task
 
 
-ASHA_KEYS = {"slack": {"webhooks": {"team": "https://hooks.slack.com/services/T1/B1/asha-secret"}},
+ASHA_KEYS = {"slack": {"user_token": "xoxp-asha-1111-secret", "bot_token": "xoxb-asha-2222-secret"},
              "github": {"token": "asha-token"}}
 
 
@@ -167,9 +167,9 @@ def test_keys_come_from_the_starting_laptop_first_then_the_profiles_others():
         def request(self, key_id, method, params, timeout):
             if key_id == "old":
                 raise RemoteError("unknown_method", "no connectors.get on this version")
-            return {"work": {"slack": {"webhooks": {"work": "w"}}},
-                    "home": {"slack": {"webhooks": {"home": "h"}}, "github": {"token": "t"}}}[key_id]
+            return {"work": {"slack": {"bot_token": "work"}},
+                    "home": {"slack": {"bot_token": "home"}, "github": {"token": "t"}}}[key_id]
 
-    assert connector_keys(Laptops(), "work") == {"slack": {"webhooks": {"work": "w"}}, "github": {"token": "t"}}
-    assert connector_keys(Laptops(), "home") == {"slack": {"webhooks": {"home": "h"}}, "github": {"token": "t"}}
-    assert connector_keys(Laptops(), None)["slack"] == {"webhooks": {"work": "w"}}   # from the phone: any laptop
+    assert connector_keys(Laptops(), "work") == {"slack": {"bot_token": "work"}, "github": {"token": "t"}}
+    assert connector_keys(Laptops(), "home") == {"slack": {"bot_token": "home"}, "github": {"token": "t"}}
+    assert connector_keys(Laptops(), None)["slack"] == {"bot_token": "work"}   # from the phone: any laptop
