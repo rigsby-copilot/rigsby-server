@@ -97,11 +97,15 @@ def test_the_phone_with_an_empty_outbox_is_told_so(received):
     server.stop()
 
 
-def test_the_shortcut_is_ctrl_option_c_only():
+def test_the_shortcut_is_ctrl_c_but_not_in_a_terminal():
     from rigsby_client.voice.hotkey import COMMAND, CONTROL, OPTION, SHIFT, is_clip_shortcut
 
-    assert is_clip_shortcut(8, CONTROL | OPTION)
-    assert not is_clip_shortcut(8, CONTROL)
-    assert not is_clip_shortcut(8, CONTROL | OPTION | COMMAND)
-    assert not is_clip_shortcut(8, CONTROL | OPTION | SHIFT)
-    assert not is_clip_shortcut(9, CONTROL | OPTION)
+    assert is_clip_shortcut(8, CONTROL, "com.apple.Safari")
+    assert is_clip_shortcut(8, CONTROL)
+    assert not is_clip_shortcut(8, COMMAND, "com.apple.Safari")          # ⌘C is copying
+    assert not is_clip_shortcut(8, CONTROL | OPTION)
+    assert not is_clip_shortcut(8, CONTROL | SHIFT)
+    assert not is_clip_shortcut(9, CONTROL)
+    assert not is_clip_shortcut(8, CONTROL, "com.apple.Terminal")         # stops the running command there
+    assert not is_clip_shortcut(8, CONTROL, "com.googlecode.iterm2")
+    assert not is_clip_shortcut(8, CONTROL, "com.microsoft.VSCode")

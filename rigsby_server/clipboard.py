@@ -1,7 +1,7 @@
 """Shared clipboard: text one device sends on purpose is broadcast to the profile's other online devices.
 
 Nothing is automatic and nothing is stored: a device sends its clipboard when the user asks
-(`rigsby clip`, ⌃⌥C, or a tap on the phone), the server passes the text on to every other device
+(`rigsby clip`, ⌃C, or a tap on the phone), the server passes the text on to every other device
 connected right then, and each puts it on its own clipboard. Devices that are offline don't get it.
 
     laptop -> server   clip.send {text}                 -> {delivered, to}
