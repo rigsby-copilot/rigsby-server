@@ -303,6 +303,7 @@ class RigsbyServer:
         return {
             "rooms.announce": lambda p: self.rooms.announce(hub, key_id, p),
             "rooms.check": lambda p: self.rooms.check(hub, key_id, p),
+            "rooms.claim": lambda p: self.rooms.claim(hub, key_id, p),
             "room.sync": lambda p: self.rooms.sync(hub, key_id, p),
         }
 

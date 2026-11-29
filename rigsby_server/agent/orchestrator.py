@@ -10,8 +10,8 @@ from typing import Protocol
 from rigsby_server.memory import MemoryUnavailable, NoMemory
 from rigsby_core.connection import CommandError, OperatorError
 from rigsby_core.phone import Phone
-from rigsby_core.models.action import (Action, ATLAS_ACTIONS, GITHUB_ACTIONS, JOB_ACTIONS, NEEDS_PHONE, SLACK_ACTIONS,
-                                      ActionValidationError)
+from rigsby_core.models.action import (Action, ATLAS_ACTIONS, GITHUB_ACTIONS, JOB_ACTIONS, NEEDS_PHONE, ROOM_ACTIONS,
+                                      SLACK_ACTIONS, ActionValidationError)
 from rigsby_core.models.observation import Observation, fit_dimensions, resize_for_model
 from rigsby_core.models.task import Step, StepResult, Task, TaskStatus
 from rigsby_server.agent import planner, safety
@@ -45,6 +45,8 @@ _MENTIONS_PHONE = re.compile(r"\b(phone|mobile|android)\b", re.IGNORECASE)
 SLACK_NOT_SET_UP = ("Slack isn't set up for your profile, so Rigsby didn't use your phone's Slack app instead. "
                     "Set it up on a laptop: rigsby slack setup. To use the Slack app on your phone, say so "
                     "(e.g. \u201con my phone\u201d).")
+# Talking to the people in a room (only when the profile is in one; room IDs and member names count too).
+_MENTIONS_ROOM = re.compile(r"\b(rooms?|team(?:mates?)?|collaborat\w*)\b", re.IGNORECASE)
 # Commands that only ask to lock the phone: done directly, without asking Claude (saves ~5s).
 _ONLY_LOCK = re.compile(
     r"^(?:please\s+)?(?:lock|lock up|turn off)\s+(?:the\s+|my\s+)?(?:phone|screen|device|mobile)"
@@ -143,6 +145,7 @@ class Orchestrator:
             or (self.github is not None and _MENTIONS_GITHUB.search(objective))
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
             or (self.jobs is not None and _MENTIONS_CODE.search(objective))
+            or self._mentions_room(objective)
         )
         if self.phone_active and self.phone is None:
             task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
@@ -250,8 +253,10 @@ class Orchestrator:
                 continue
 
             if action.type in SLACK_ACTIONS or action.type in GITHUB_ACTIONS or action.type in ATLAS_ACTIONS \
-                    or action.type in JOB_ACTIONS:
-                if action.type in SLACK_ACTIONS:
+                    or action.type in JOB_ACTIONS or action.type in ROOM_ACTIONS:
+                if action.type in ROOM_ACTIONS:
+                    step.result = self._room(action, decision)
+                elif action.type in SLACK_ACTIONS:
                     step.result = self._slack(action, decision)
                 elif action.type in GITHUB_ACTIONS:
                     step.result = self._github(action, decision)
@@ -376,6 +381,32 @@ class Orchestrator:
             ctx.task.finish(TaskStatus.COMPLETED, "Locked the phone.")
         else:
             ctx.task.finish(TaskStatus.FAILED, f"Could not lock the phone: {step.result.message}")
+
+    def _mentions_room(self, objective: str) -> bool:
+        rooms = getattr(self.memory, "rooms", "") or ""
+        if not rooms:
+            return False
+        words = re.findall(r"^Room ([a-z0-9-]+)", rooms, re.MULTILINE)
+        words += [n.strip() for n in re.findall(r"^- (.+?) <[^>]+>:", rooms, re.MULTILINE)]
+        return bool(_MENTIONS_ROOM.search(objective)) or any(
+            re.search(rf"\b{re.escape(w)}\b", objective, re.IGNORECASE) for w in words if len(w) >= 3)
+
+    def _room(self, action, decision: planner.Decision) -> StepResult:
+        """A message to the people in a room: always approved by the user, then sent by their laptop."""
+        reasons = [f"sends a message to the people in {action['room']}"]
+        if decision.sensitive_reason:
+            reasons.append(decision.sensitive_reason)
+        if not self.ui.confirm(self.describe_for_user(action, None), reasons):
+            return StepResult(False, "the user declined this message; do not retry it, ask or finish")
+        if self.dry_run:
+            return StepResult(True, "dry run: not executed")
+        self._check_cancel()
+        try:
+            sent = self.memory.room_message(action["room"], action.get("to"), action["text"])
+        except (ValueError, MemoryUnavailable) as e:
+            return StepResult(False, f"not sent: {e}")
+        to = ", ".join(sent.get("to") or []) or "everyone"
+        return StepResult(True, f"sent to {to} in {action['room']}; do not send it again")
 
     def _slack_missing(self, action, objective: str) -> bool:
         """A Slack action, or opening Slack on the phone, while Slack isn't set up and the user didn't ask
@@ -654,7 +685,7 @@ class Orchestrator:
                     slack_as_user=self.slack.as_user if self.slack is not None else True,
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",
                     jobs=self.jobs is not None,
-                    atlas=self.atlas is not None)
+                    atlas=self.atlas is not None, rooms=bool(getattr(self.memory, "rooms", "")))
                 raw = self.reasoner.decide(prompt, content, planner.DECISION_SCHEMA)
                 return planner.fill_selection(planner.parse_decision(raw), ctx.task.selected_text)
             except ActionValidationError as e:
@@ -670,6 +701,8 @@ class Orchestrator:
         if action.type == "slack_send":
             who = action.get("to_name") or action["to"]
             return f"Slack message to {who}: “{action['text']}”"
+        if action.type == "room_message":
+            return f"Message in room {action['room']} to {action.get('to') or 'everyone'}: “{action['text']}”"
         if action.type == "github_run_workflow":
             where = f"{action['repo']}" + (f" on {action['ref']}" if action.get("ref") else " (default branch)")
             inputs = action.get("inputs") or {}
