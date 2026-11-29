@@ -1,11 +1,11 @@
-"""Voice commands spoken on the phone: the same runs a laptop starts with push-to-talk.
+"""Commands from the phone, spoken or typed: the same runs a laptop starts with push-to-talk.
 
 The phone transcribes on the device and keeps the text; like the shared clipboard, it nudges the
 server, which fetches the text with a sealed command and starts a run (runs.py). The run is shown on
 the laptops as usual, and the phone hears how it ended.
 
     phone  -> server   {"type": "event", "name": "voice"}
-    server -> phone    /voice/outbox                     -> {text}
+    server -> phone    /voice/outbox                     -> {text, spoken}   (spoken false: typed)
                        /voice/started {run_id} | {error}
                        /voice/finished {run_id, status, summary}
 
@@ -57,7 +57,9 @@ class PhoneVoice:
             self._tell("/voice/started", {"error": "That was too long for one command."})
             return
         try:
-            started = self.runs.start({"objective": text, "spoken": True, "source": "phone"}, PHONE_ORIGIN)
+            # Typed text is exact; spoken text may have been misheard (the agent allows for that).
+            spoken = reply.get("spoken") is not False   # older apps only speak
+            started = self.runs.start({"objective": text, "spoken": spoken, "source": "phone"}, PHONE_ORIGIN)
         except RemoteError as e:
             self._tell("/voice/started", {"error": e.message})
             return

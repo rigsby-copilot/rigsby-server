@@ -263,6 +263,33 @@ def test_a_voice_command_on_the_phone_starts_a_run_and_the_phone_hears_the_end(h
     server.stop()
 
 
+def test_a_command_typed_on_the_phone_starts_a_run_that_is_not_treated_as_speech(home):  # noqa: F811
+    from rigsby_core.models.task import Task, TaskStatus
+
+    seen = {}
+
+    class Agent:
+        def run(self, objective, **kw):
+            seen["objective"], seen["spoken"], seen["source"] = objective, kw.get("spoken"), kw.get("source")
+            task = Task(objective=objective, max_steps=1)
+            task.finish(TaskStatus.COMPLETED, "Ordered")
+            return task
+
+    class TypingPhone(Phone):
+        def handle(self, path, body):
+            if path == "/voice/outbox":
+                return "json", {"text": "order a Coca-Cola can on Blinkit", "spoken": False}
+            return super().handle(path, body)
+
+    server = start_server(make_orchestrator=lambda phone, ui, cancel, **kw: Agent())
+    phone = TypingPhone(server)
+    assert wait_for(lambda: server.phone.connected)
+    phone.say()
+    assert wait_for(lambda: len(phone.voice) == 2, timeout=10)
+    assert seen == {"objective": "order a Coca-Cola can on Blinkit", "spoken": False, "source": "phone"}
+    server.stop()
+
+
 def test_the_phone_hears_when_it_was_not_caught(home):  # noqa: F811
     server = start_server()
     phone = Phone(server, spoken="   ")
