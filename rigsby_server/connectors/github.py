@@ -1,31 +1,32 @@
-"""GitHub Actions through the `gh` CLI, without the phone.
+"""GitHub Actions through GitHub's REST API, with the profile's own token.
 
-The model never writes a command. It fills in structured fields (repo, workflow, ref, inputs),
-which are validated in models/action.py, and Rigsby builds the `gh` argument list itself and runs
-it without a shell. Only these commands exist:
+The token (a fine-grained personal access token with Actions read/write, or a classic one with
+`repo` and `workflow`) lives on the profile's laptops (client connector_keys.py), never on the
+server: a run asks the laptops for it (runs.py) and keeps it only in memory while it runs.
 
-    gh api user/repos ...              list repositories you can access   (read)
-    gh workflow list -R REPO           list a repository's workflows      (read)
-    gh run list -R REPO [-w WORKFLOW]  recent runs and their status       (read)
-    gh workflow run -R REPO ...        trigger a workflow                 (needs your approval)
+The model never writes a request. It fills in structured fields (repo, workflow, ref, inputs),
+validated in models/action.py, and Rigsby builds the request itself. Only these exist:
 
-Inputs are passed with -f (raw strings); -F is never used because it reads files for "@path" values.
+    GET  /user/repos                                     list repositories you can access   (read)
+    GET  /repos/REPO/actions/workflows                   list a repository's workflows      (read)
+    GET  /repos/REPO/actions[/workflows/W]/runs          recent runs and their status       (read)
+    POST /repos/REPO/actions/workflows/W/dispatches      trigger a workflow                 (needs your approval)
 """
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 import time
-from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import Any, Callable
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote
 
-from rigsby_core.config import config_dir
+import httpx
+
+from rigsby_core.connectors import valid_token
 from rigsby_core.models.task import StepResult
 
-TIMEOUT = 60.0
+API = "https://api.github.com"
+TIMEOUT = 30.0
 MAX_LISTED = 30
 
 
@@ -35,87 +36,76 @@ class GitHubError(Exception):
 
 @dataclass
 class GitHubSetup:
-    enabled: bool = True
+    token: str = ""
     # Used when the user doesn't name a repository, e.g. "Rahul-Baradol/rigsby". Empty: ask.
     default_repo: str = ""
 
 
-def setup_path() -> Path:
-    return config_dir() / "github.json"
-
-
-def load_setup() -> GitHubSetup | None:
-    path = setup_path()
-    if not path.exists():
-        return None
-    try:
-        return GitHubSetup(**json.loads(path.read_text()))
-    except (ValueError, TypeError):
-        return None
-
-
-def save_setup(setup: GitHubSetup) -> Path:
-    path = setup_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(setup), indent=2))
-    return path
-
-
-Runner = Callable[[list[str]], subprocess.CompletedProcess]
-
-
-def _run_gh(args: list[str]) -> subprocess.CompletedProcess:
-    binary = shutil.which("gh")
-    if binary is None:
-        raise GitHubError("the GitHub CLI (gh) is not installed")
-    try:
-        return subprocess.run([binary, *args], capture_output=True, text=True, timeout=TIMEOUT,
-                              stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired as e:
-        raise GitHubError(f"gh did not finish within {TIMEOUT:.0f}s") from e
-
-
-def check_auth(runner: Runner = _run_gh) -> str:
-    """The signed-in account, or raises GitHubError explaining what to do."""
-    proc = runner(["api", "user", "--jq", ".login"])
-    if proc.returncode != 0:
-        raise GitHubError("gh is not signed in: run `gh auth login` (it needs the 'workflow' scope).")
-    return proc.stdout.strip()
+def _path(value: str) -> str:
+    return quote(value, safe="")
 
 
 class GitHub:
-    def __init__(self, setup: GitHubSetup, runner: Runner = _run_gh, run_lookup_delay: float = 3.0):
+    def __init__(self, setup: GitHubSetup, transport: httpx.BaseTransport | None = None,
+                 run_lookup_delay: float = 3.0):
         self.setup = setup
-        self.runner = runner
-        # A new run takes a moment to appear in `gh run list` after `gh workflow run`.
+        self.http = httpx.Client(base_url=API, timeout=TIMEOUT, transport=transport, follow_redirects=False,
+                                 headers={"Authorization": f"Bearer {setup.token}",
+                                          "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "rigsby"})
+        # A new run takes a moment to appear in the runs list after a dispatch.
         self.run_lookup_delay = run_lookup_delay
 
     @classmethod
-    def from_config(cls) -> "GitHub | None":
-        setup = load_setup()
-        return cls(setup) if setup is not None and setup.enabled else None
+    def from_keys(cls, keys: Any, transport: httpx.BaseTransport | None = None) -> "GitHub | None":
+        """From what a laptop sent ({"token", "default_repo"}); None without a token."""
+        if not isinstance(keys, dict):
+            return None
+        if not valid_token(keys.get("token")):
+            return None
+        return cls(GitHubSetup(keys["token"].strip(), str(keys.get("default_repo") or "").strip()[:140]), transport=transport)
 
-    def _gh(self, args: list[str]) -> str:
-        proc = self.runner(args)
-        if proc.returncode != 0:
-            message = (proc.stderr or proc.stdout or "").strip().splitlines()
-            raise GitHubError(message[-1][:300] if message else f"gh exited with {proc.returncode}")
-        return proc.stdout
+    def close(self) -> None:
+        self.http.close()
 
-    def _json(self, args: list[str]) -> Any:
+    def _call(self, method: str, path: str, **kwargs) -> Any:
         try:
-            return json.loads(self._gh(args) or "null")
+            res = self.http.request(method, path, **kwargs)
+        except httpx.HTTPError as e:
+            raise GitHubError(f"couldn't reach GitHub ({type(e).__name__})") from e
+        if res.status_code == 401:
+            raise GitHubError("GitHub rejected the token; set a new one with `rigsby github token`")
+        if res.status_code >= 400:
+            try:
+                message = str(res.json().get("message") or "")
+            except ValueError:
+                message = ""
+            raise GitHubError(f"HTTP {res.status_code}" + (f": {message[:200]}" if message else ""))
+        if res.status_code == 204 or not res.content:
+            return None
+        try:
+            return res.json()
         except ValueError as e:
-            raise GitHubError(f"unexpected output from gh: {e}") from e
+            raise GitHubError("unexpected answer from GitHub") from e
+
+    def _workflow_id(self, repo: str, workflow: str) -> str:
+        """A workflow file name as is; an exact workflow name looked up to its file."""
+        if workflow.endswith((".yml", ".yaml")) or workflow.isdigit():
+            return workflow
+        items = (self._call("GET", f"/repos/{repo}/actions/workflows", params={"per_page": 100}) or {}).get("workflows") or []
+        for w in items:
+            if str(w.get("name", "")).lower() == workflow.lower():
+                return str(w.get("path", "")).rsplit("/", 1)[-1] or str(w.get("id"))
+        raise GitHubError(f"no workflow called {workflow!r} in {repo}")
 
     # --- reads -----------------------------------------------------------------------------
 
     def repos(self, query: str | None) -> StepResult:
         try:
-            names = self._json(["api", "user/repos?per_page=100&sort=pushed", "--jq", "[.[].full_name]"])
+            items = self._call("GET", "/user/repos", params={"per_page": 100, "sort": "pushed"}) or []
         except GitHubError as e:
             return StepResult(False, f"GitHub: could not list repositories: {e}")
-        names = [n for n in names or [] if isinstance(n, str)]
+        names = [r["full_name"] for r in items if isinstance(r, dict) and isinstance(r.get("full_name"), str)]
         if query:
             words = query.lower().split()
             names = [n for n in names if all(w in n.lower() for w in words)]
@@ -127,21 +117,24 @@ class GitHub:
 
     def workflows(self, repo: str) -> StepResult:
         try:
-            items = self._json(["workflow", "list", "-R", repo, "--all", "--json", "name,path,state"])
+            items = (self._call("GET", f"/repos/{repo}/actions/workflows", params={"per_page": 100}) or {}).get("workflows") or []
         except GitHubError as e:
             return StepResult(False, f"GitHub: could not list workflows in {repo}: {e}")
         if not items:
             return StepResult(True, f"{repo} has no workflows.")
-        listed = "; ".join(f"{w['name']} (file {w['path'].rsplit('/', 1)[-1]}, {w['state']})" for w in items[:MAX_LISTED])
+        listed = "; ".join(f"{w.get('name', '?')} (file {str(w.get('path', '')).rsplit('/', 1)[-1]}, {w.get('state', '?')})"
+                           for w in items[:MAX_LISTED])
         return StepResult(True, f"Workflows in {repo}: {listed}")
 
-    def runs(self, repo: str, workflow: str | None = None, limit: int = 5) -> StepResult:
-        args = ["run", "list", "-R", repo, "-L", str(limit),
-                "--json", "databaseId,workflowName,headBranch,event,status,conclusion,createdAt,url"]
+    def _runs(self, repo: str, workflow: str | None, limit: int) -> list[dict[str, Any]]:
+        path = f"/repos/{repo}/actions/runs"
         if workflow:
-            args += ["-w", workflow]
+            path = f"/repos/{repo}/actions/workflows/{_path(self._workflow_id(repo, workflow))}/runs"
+        return (self._call("GET", path, params={"per_page": limit}) or {}).get("workflow_runs") or []
+
+    def runs(self, repo: str, workflow: str | None = None, limit: int = 5) -> StepResult:
         try:
-            items = self._json(args)
+            items = self._runs(repo, workflow, limit)
         except GitHubError as e:
             return StepResult(False, f"GitHub: could not list runs in {repo}: {e}")
         if not items:
@@ -153,22 +146,21 @@ class GitHub:
     def trigger(self, repo: str, workflow: str, ref: str | None = None,
                 inputs: dict[str, str] | None = None) -> StepResult:
         """Never retried: a failed trigger is reported, not repeated."""
-        args = ["workflow", "run", "-R", repo]
-        if ref:
-            args.append(f"--ref={ref}")
-        for key, value in (inputs or {}).items():
-            args += ["-f", f"{key}={value}"]
-        args += ["--", workflow]
         try:
-            self._gh(args)
+            workflow_id = self._workflow_id(repo, workflow)
+            if not ref:
+                ref = str((self._call("GET", f"/repos/{repo}") or {}).get("default_branch") or "main")
+            body: dict[str, Any] = {"ref": ref}
+            if inputs:
+                body["inputs"] = {str(k): str(v) for k, v in inputs.items()}
+            self._call("POST", f"/repos/{repo}/actions/workflows/{_path(workflow_id)}/dispatches", json=body)
         except GitHubError as e:
             return StepResult(False, f"GitHub: workflow NOT started: {e}")
-        message = f"Started workflow {workflow} in {repo}" + (f" on {ref}" if ref else "") + "."
+        message = f"Started workflow {workflow} in {repo} on {ref}."
         if self.run_lookup_delay:
             time.sleep(self.run_lookup_delay)
         try:
-            latest = self._json(["run", "list", "-R", repo, "-w", workflow, "-L", "1",
-                                 "--json", "databaseId,workflowName,headBranch,event,status,conclusion,createdAt,url"])
+            latest = self._runs(repo, workflow_id, 1)
             if latest:
                 message += f" Latest run: {_describe_run(latest[0])}"
         except GitHubError:
@@ -178,5 +170,5 @@ class GitHub:
 
 def _describe_run(run: dict[str, Any]) -> str:
     state = run.get("conclusion") or run.get("status") or "?"
-    return (f"{run.get('workflowName', '?')} on {run.get('headBranch', '?')} ({run.get('event', '?')}): {state}, "
-            f"started {run.get('createdAt', '?')} {run.get('url', '')}").strip()
+    return (f"{run.get('name', '?')} on {run.get('head_branch', '?')} ({run.get('event', '?')}): {state}, "
+            f"started {run.get('created_at', '?')} {run.get('html_url', '')}").strip()

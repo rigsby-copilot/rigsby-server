@@ -39,13 +39,14 @@ def clean_text(value: Any) -> str:
     return value
 
 
-def _name(role: str, key_id: str) -> str:
-    device = devices.phone() if role == PHONE else devices.find("laptop", key_id)
+def _name(role: str, key_id: str, email: str = "") -> str:
+    device = devices.phone(email) if role == PHONE else devices.find("laptop", key_id)
     return (device.name if device and device.name else role).strip() or role
 
 
 class Clipboard:
-    def __init__(self, laptops, phone, activity=None):
+    def __init__(self, laptops, phone, activity=None, email: str = ""):
+        self.email = email   # the profile: only its devices share a clipboard
         self.laptops = laptops
         self.phone = phone
         self.activity = activity
@@ -70,7 +71,7 @@ class Clipboard:
             return
         if self.activity is not None:
             self.activity.clipboard_shared("Phone")
-        self._tell_phone(self._broadcast(text, sender=PHONE, from_name=_name(PHONE, "")))
+        self._tell_phone(self._broadcast(text, sender=PHONE, from_name=_name(PHONE, "", self.email)))
 
     def _tell_phone(self, result: dict[str, Any]) -> None:
         try:
@@ -87,7 +88,7 @@ class Clipboard:
         if sender != PHONE and self.phone.connected:
             try:
                 self.phone.call("/clipboard/set", message)
-                to.append(_name(PHONE, ""))
+                to.append(_name(PHONE, "", self.email))
             except OperatorError as e:
                 log.info("Clipboard not delivered to the phone: %s", e)
         return {"delivered": len(to), "to": to}

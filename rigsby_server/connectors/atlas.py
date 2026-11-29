@@ -7,21 +7,20 @@ explored?" or "take me home on my usual route" by calling Atlas's API with struc
 fields; Atlas computes every fact and route, and the model never does. Rigsby works the same
 with Atlas unset; the actions are then simply unavailable.
 
-Setup is stored in config_dir()/atlas.json (0600, it holds the API token); a city_explorer.json
-from before the rename is moved there.
+Atlas's URL and API token are the profile's own: they live on its laptops (client
+connector_keys.py, `rigsby atlas setup`), never on the server. A run asks the laptops for them (runs.py)
+and keeps them only in memory while it runs. The URL must be https on a public host, so a profile can't
+point the server at something on its own network.
 """
 
 from __future__ import annotations
 
-import json
-import os
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-from rigsby_core.config import config_dir
+from rigsby_core.connectors import valid_atlas_url, valid_token
 from rigsby_core.models.task import StepResult
 
 TIMEOUT = 30.0
@@ -38,36 +37,7 @@ class AtlasError(Exception):
 class AtlasSetup:
     url: str
     token: str
-    enabled: bool = True
-    # Atlas's `serve --https` uses a self-signed certificate.
     verify_tls: bool = True
-
-
-def setup_path() -> Path:
-    return config_dir() / "atlas.json"
-
-
-def load_setup() -> AtlasSetup | None:
-    path = setup_path()
-    legacy = config_dir() / "city_explorer.json"  # Atlas was called City Explorer
-    if not path.exists() and legacy.exists():
-        legacy.rename(path)
-    if not path.exists():
-        return None
-    try:
-        return AtlasSetup(**json.loads(path.read_text()))
-    except (ValueError, TypeError):
-        return None
-
-
-def save_setup(setup: AtlasSetup) -> Path:
-    path = setup_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(asdict(setup), f, indent=2)
-    os.chmod(path, 0o600)
-    return path
 
 
 class AtlasClient:
@@ -89,7 +59,7 @@ class AtlasClient:
         except httpx.HTTPError as e:
             raise AtlasError(f"Atlas is not reachable at {self.setup.url}: {e}") from e
         if res.status_code == 401:
-            raise AtlasError("Atlas rejected the API token (run `rigsby-server atlas setup` again)")
+            raise AtlasError("Atlas rejected the API token (set it again with `rigsby atlas setup`)")
         try:
             data = res.json()
         except ValueError:
@@ -124,9 +94,12 @@ class Atlas:
         self.client = client or AtlasClient(setup)
 
     @classmethod
-    def from_config(cls) -> "Atlas | None":
-        setup = load_setup()
-        return cls(setup) if setup is not None and setup.enabled else None
+    def from_keys(cls, keys: Any, transport: httpx.BaseTransport | None = None) -> "Atlas | None":
+        """From what a laptop sent ({"url", "token"}); None unless both are usable."""
+        if not isinstance(keys, dict) or not valid_atlas_url(keys.get("url")) or not valid_token(keys.get("token")):
+            return None
+        setup = AtlasSetup(url=str(keys["url"]).strip().rstrip("/"), token=keys["token"].strip())
+        return cls(setup, AtlasClient(setup, transport=transport))
 
     def close(self) -> None:
         self.client.close()

@@ -4,13 +4,14 @@
     rigsby-server profile [add|remove EMAIL] the emails that may sign devices in (codes are emailed)
     rigsby-server mail-test EMAIL           send a test code, to check the Resend setup
     rigsby-server devices | unpair KEY_ID   signed-in devices
-    rigsby-server slack|github|atlas        connectors (they run here, with the agent)
+
+Slack, GitHub and Atlas aren't set up here: each profile keeps its own keys on its laptops
+(`rigsby slack|github|atlas` on a laptop), and the server holds none.
 """
 
 from __future__ import annotations
 
 import argparse
-import getpass
 import logging
 import sys
 import time
@@ -28,7 +29,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("No email can sign in yet: rigsby-server profile add you@example.com")
     if mail.from_env() is None:
         print("Sign-in codes cannot be emailed: set RESEND_API_KEY (or RIGSBY_MAIL=console to print them, for testing)")
-    if devices.phone() is None:
+    if not any(d.role == "phone" for d in devices.load()):
         print("No phone signed in yet: in Rigsby Operator, Sign in with email")
     if not any(d.role == "laptop" for d in devices.load()):
         print("No laptop signed in yet: on the laptop, rigsby setup")
@@ -47,7 +48,8 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
     try:
         if args.action == "add":
-            print(f"{profile.add(args.email)} can now sign devices in.")
+            email = profile.add(args.email)
+            print(f"{email} can now sign devices in, as its own profile.")
         elif args.action == "remove":
             print("Removed." if profile.remove(args.email) else "That email is not on the profile.")
             print("Devices it already signed in stay signed in; remove them with `rigsby-server unpair KEY_ID`.")
@@ -55,7 +57,8 @@ def cmd_profile(args: argparse.Namespace) -> int:
         print(e.message)
         return 1
     emails = profile.emails()
-    print("Emails that can sign in: " + (", ".join(emails) if emails else "none yet (rigsby-server profile add EMAIL)"))
+    print("Emails that can sign in (each its own profile): " +
+          (", ".join(emails) if emails else "none yet (rigsby-server profile add EMAIL)"))
     return 0
 
 
@@ -92,143 +95,6 @@ def cmd_unpair(args: argparse.Namespace) -> int:
     return 0 if gone else 1
 
 
-def cmd_slack(args: argparse.Namespace) -> int:
-    from rigsby_server.connectors import slack
-
-    match args.action:
-        case "setup":
-            print("Asking Claude Code for the Slack connector's tools (takes ~10s)…")
-            try:
-                setup = slack.discover()
-            except (slack.SlackError, Exception) as e:  # noqa: BLE001 (ReasoningError, missing CLI)
-                print(f"Slack is not ready: {e}")
-                return 1
-            previous = slack.load_setup()
-            if previous is not None:
-                setup.signoff = previous.signoff
-            path = slack.save_setup(setup)
-            _print_slack_setup(setup)
-            if not setup.usable:
-                print("\nCould not find both a lookup tool and a message-sending tool; Slack stays off.")
-                return 1
-            print(f"\nSlack is on. Saved to {path}. Try: rigsby run \"tell Ravi on Slack I'm running late\"")
-        case "signoff":
-            setup = slack.load_setup()
-            if setup is None:
-                print("Slack is not set up yet: run `rigsby-server slack setup` first.")
-                return 1
-            if args.off:
-                setup.signoff = ""
-            elif args.text:
-                setup.signoff = " ".join(args.text).strip()
-            else:
-                print(f"Sign-off: {setup.signoff or '(none)'}")
-                return 0
-            slack.save_setup(setup)
-            print(f"Sign-off: {setup.signoff or '(none)'}")
-        case "disable":
-            setup = slack.load_setup()
-            if setup is None:
-                print("Slack is not set up.")
-            else:
-                setup.enabled = False
-                slack.save_setup(setup)
-                print("Slack is off; Rigsby will use the Slack app on the phone. `rigsby-server slack setup` turns it on.")
-        case _:
-            setup = slack.load_setup()
-            if setup is None:
-                print("Slack is not set up. Authorize Slack in claude.ai (Settings > Connectors), "
-                      "then run: rigsby-server slack setup")
-                return 1
-            print(f"Slack: {'on' if setup.usable else 'off'}  ({slack.setup_path()})")
-            _print_slack_setup(setup)
-    return 0
-
-
-def _print_slack_setup(setup) -> None:
-    def names(tools):
-        return ", ".join(t.split("__")[-1] for t in tools) or "(none)"
-
-    print(f"  Lookups may use:    {names(setup.lookup_tools)}")
-    print(f"  Sending may use:    {names(setup.send_tools)}")
-    print(f"  Never allowed:      {names(setup.other_tools)}")
-    print(f"  Sign-off:           {setup.signoff or '(none)'}")
-
-
-def cmd_github(args: argparse.Namespace) -> int:
-    from rigsby_server.connectors import github
-
-    setup = github.load_setup()
-    match args.action:
-        case "setup":
-            try:
-                login = github.check_auth()
-            except github.GitHubError as e:
-                print(f"GitHub is not ready: {e}")
-                return 1
-            setup = setup or github.GitHubSetup()
-            setup.enabled = True
-            if args.repo is not None:
-                setup.default_repo = args.repo.strip()
-            path = github.save_setup(setup)
-            print(f"GitHub is on, using gh as {login}. Saved to {path}.")
-            print(f"  Default repository: {setup.default_repo or '(none: Rigsby asks or looks it up)'}")
-            print('Try: rigsby run "run the deploy workflow on GitHub"')
-        case "disable":
-            if setup is None:
-                print("GitHub is not set up.")
-            else:
-                setup.enabled = False
-                github.save_setup(setup)
-                print("GitHub is off. `rigsby-server github setup` turns it on again.")
-        case _:
-            if setup is None:
-                print("GitHub is not set up. Sign in with `gh auth login`, then run: rigsby-server github setup")
-                return 1
-            print(f"GitHub: {'on' if setup.enabled else 'off'}  ({github.setup_path()})")
-            print(f"  Default repository: {setup.default_repo or '(none)'}")
-    return 0
-
-
-def cmd_atlas(args: argparse.Namespace) -> int:
-    from rigsby_server.connectors import atlas as ce
-
-    setup = ce.load_setup()
-    match args.action:
-        case "setup":
-            url = args.url or (setup.url if setup else "http://127.0.0.1:8000")
-            token = args.token or getpass.getpass("Atlas API token (`atlas token`): ").strip()
-            new = ce.AtlasSetup(url=url, token=token, enabled=True, verify_tls=not args.insecure)
-            client = ce.AtlasClient(new)
-            try:
-                edges = client.health().get("edges")
-                client.get("/stats")
-            except ce.AtlasError as e:
-                print(f"Atlas is not ready: {e}")
-                return 1
-            finally:
-                client.close()
-            path = ce.save_setup(new)
-            print(f"Atlas is on ({url}, {edges:,} road edges). Saved to {path}.")
-            print('Try: rigsby run "how much of Bengaluru have I explored?"')
-            print("Rides are recorded by the Atlas app on the phone, which uploads them itself.")
-        case "disable":
-            if setup is None:
-                print("Atlas is not set up.")
-            else:
-                setup.enabled = False
-                ce.save_setup(setup)
-                print("Atlas is off. `rigsby-server atlas setup` turns it on again.")
-        case _:
-            if setup is None:
-                print("Atlas is not set up. Start it (`atlas serve`), then: rigsby-server atlas setup --url URL")
-                return 1
-            print(f"Atlas: {'on' if setup.enabled else 'off'} at {setup.url}  ({ce.setup_path()})")
-            if setup.enabled:
-                print(f"  {ce.Atlas(setup).stats().message}")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rigsby-server", description="The Rigsby server: the agent your phone and laptop connect to.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -241,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-steps", type=int, default=25)
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("profile", help="the emails that may sign devices in")
+    p = sub.add_parser("profile", help="the emails that may sign devices in (each its own profile)")
     psub = p.add_subparsers(dest="action")
     psub.add_parser("list", help="show them (default)")
     for action in ("add", "remove"):
@@ -257,34 +123,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("unpair", help="sign a device out (forget its key)")
     p.add_argument("key_id")
     p.set_defaults(func=cmd_unpair)
-
-    p = sub.add_parser("slack", help="send Slack messages through Claude's Slack connector instead of the phone")
-    ssub = p.add_subparsers(dest="action")
-    ssub.add_parser("status", help="show whether Slack is on and which tools it may use (default)")
-    ssub.add_parser("setup", help="find the connector's tools and turn Slack on (after authorizing it in claude.ai)")
-    ssub.add_parser("disable", help="turn Slack off and use the phone's Slack app again")
-    sp = ssub.add_parser("signoff", help="line added to every Slack message Rigsby sends")
-    sp.add_argument("text", nargs="*", help="the sign-off; omit to show the current one")
-    sp.add_argument("--off", action="store_true", help="stop adding a sign-off")
-    p.set_defaults(func=cmd_slack)
-
-    p = sub.add_parser("github", help="list and trigger GitHub Actions workflows with the gh CLI")
-    gsub = p.add_subparsers(dest="action")
-    gsub.add_parser("status", help="show whether GitHub is on (default)")
-    g = gsub.add_parser("setup", help="check gh is signed in and turn GitHub on")
-    g.add_argument("--repo", help="default repository (owner/name) when a command names none; '' clears it")
-    gsub.add_parser("disable", help="turn GitHub off")
-    p.set_defaults(func=cmd_github)
-
-    p = sub.add_parser("atlas", help="connect Atlas (road familiarity and navigation)")
-    csub = p.add_subparsers(dest="action")
-    csub.add_parser("status", help="show whether Atlas is on (default)")
-    c = csub.add_parser("setup", help="connect to a running Atlas server")
-    c.add_argument("--url", help="e.g. http://127.0.0.1:8000")
-    c.add_argument("--token", help="API token (prompted if omitted)")
-    c.add_argument("--insecure", action="store_true", help="accept Atlas's self-signed HTTPS certificate")
-    csub.add_parser("disable", help="turn Atlas off")
-    p.set_defaults(func=cmd_atlas)
 
     return parser
 

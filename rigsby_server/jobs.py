@@ -54,7 +54,8 @@ def laptop_name(key_id: str) -> str:
 
 
 class JobRelay:
-    def __init__(self, laptops, phone, activity=None):
+    def __init__(self, laptops, phone, activity=None, email: str = ""):
+        self.email = email   # the profile: only its laptops' jobs
         self.laptops = laptops
         self.phone = phone
         self.activity = activity

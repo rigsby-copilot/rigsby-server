@@ -1,4 +1,4 @@
-"""Runs on the server: one at a time (there is one phone), each on its own thread.
+"""Runs on the server: one at a time per profile (it has one phone), each on its own thread.
 
 A laptop starts a run with `run.start`; the run's progress and questions go to the laptops through
 RemoteUI, and `run.finished` carries the final task. Finished runs are remembered briefly so a laptop
@@ -18,7 +18,7 @@ from rigsby_server.connectors.atlas import Atlas
 from rigsby_server.connectors.github import GitHub
 from rigsby_server.agent.orchestrator import Orchestrator
 from rigsby_server.connectors.slack import SlackConnector
-from rigsby_core.channel import RemoteError
+from rigsby_core.channel import ChannelClosed, RemoteError
 from rigsby_core.phone import Phone
 from rigsby_core.models.job import summary
 from rigsby_core.models.task import StepResult, Task, TaskStatus
@@ -96,13 +96,44 @@ class RunJobs:
         return StepResult(True, f"job {job['id']} on {job['laptop_name']}: {job['status']}")
 
 
+KEYS_TIMEOUT_S = 10.0
+CONNECTORS = ("slack", "github", "atlas")
+
+
+def connector_keys(laptops: Laptops, origin: str | None) -> dict[str, Any]:
+    """The profile's Slack, GitHub and Atlas keys, from its laptops (they are never stored here).
+
+    The laptop that started the run is asked first, then the profile's other laptops, for whatever is
+    still missing. A laptop that is busy, gone or too old to know `connectors.get` is skipped."""
+    online = laptops.connected()
+    order = ([origin] if origin in online else []) + [k for k in online if k != origin]
+    keys: dict[str, Any] = {}
+    for key_id in order:
+        try:
+            got = laptops.request(key_id, "connectors.get", {}, timeout=KEYS_TIMEOUT_S)
+        except (RemoteError, ChannelClosed, TimeoutError):
+            continue
+        if isinstance(got, dict):
+            for name in CONNECTORS:
+                if name not in keys and isinstance(got.get(name), dict) and got[name]:
+                    keys[name] = got[name]
+        if len(keys) == len(CONNECTORS):
+            break
+    return keys
+
+
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
-                         max_steps: int, memory=None, jobs=None) -> Orchestrator:
+                         max_steps: int, memory=None, jobs=None, run_root=None,
+                         keys: dict[str, Any] | None = None) -> Orchestrator:
+    """`keys`: the profile's own connector keys for this run (connector_keys), kept only in memory."""
     from rigsby_server.agent.claude import ClaudeCLI
 
+    keys = keys or {}
     return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
-                        slack=SlackConnector.from_config(), github=GitHub.from_config(),
-                        atlas=Atlas.from_config(), memory=memory, jobs=jobs)
+                        slack=SlackConnector.from_keys(keys.get("slack")),
+                        github=GitHub.from_keys(keys.get("github")),
+                        atlas=Atlas.from_keys(keys.get("atlas")), memory=memory, jobs=jobs,
+                        run_root=run_root)
 
 
 class Runs:
@@ -119,6 +150,9 @@ class Runs:
         self.jobs = None  # the JobRelay (jobs.py), set by the server: runs may hand work to Claude Code
         self.phone_asker = None  # phone_voice.PhoneAsker: a run started on the phone asks there
         self.on_finished: Callable[[Run], None] | None = None  # e.g. tell the phone how its voice command ended
+        self.email = ""            # the profile (profiles.py): its phone and run folder
+        self.run_root = None       # where its runs are written (None: the default runs folder)
+        self.memory_extra = None   # adds to what a run reads from memory (rooms: the rooms' notes)
         self._lock = threading.Lock()
         self._current: Run | None = None
         self._finished: OrderedDict[str, Run] = OrderedDict()
@@ -158,8 +192,13 @@ class Runs:
                       phone_asker=self.phone_asker if run.origin == PHONE_ORIGIN else None)
         self.activity.run_started()
         try:
-            phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone() is not None else None
+            phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone(self.email) is not None else None
             extra = {"jobs": RunJobs(self.jobs, run.origin)} if self.jobs is not None else {}
+            if self.run_root is not None:
+                extra["run_root"] = self.run_root
+            keys = connector_keys(self.laptops, None if run.origin == PHONE_ORIGIN else run.origin)
+            if keys:
+                extra["keys"] = keys
             orchestrator = self.make_orchestrator(phone, ui, run.cancel, model=params.get("model") or self.model,
                                                   max_steps=int(params.get("max_steps") or self.max_steps),
                                                   memory=DeviceMemory(self.laptops, run.origin, self.sync), **extra)

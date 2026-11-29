@@ -165,13 +165,14 @@ def test_without_setup_atlas_actions_fail_cleanly():
     assert "not set up" in task.steps[0].result.message
 
 
-def test_setup_from_before_the_rename_is_moved():
-    from rigsby_server.connectors import atlas
-    from rigsby_core.config import config_dir
+@pytest.mark.parametrize("url", ["http://atlas.example.com", "https://localhost:8000", "https://127.0.0.1",
+                                 "https://10.0.0.5:8000", "https://[::1]", "https://atlas.local", "https://intranet",
+                                 "https://user:pw@atlas.example.com", "ftp://atlas.example.com", ""])
+def test_keys_never_point_the_server_at_its_own_network(url):
+    assert Atlas.from_keys({"url": url, "token": "tok"}) is None
 
-    legacy = config_dir() / "city_explorer.json"
-    legacy.parent.mkdir(parents=True, exist_ok=True)
-    legacy.write_text(json.dumps({"url": "http://127.0.0.1:8000", "token": "t"}))
-    setup = atlas.load_setup()
-    assert setup is not None and setup.url == "http://127.0.0.1:8000"
-    assert atlas.setup_path().exists() and not legacy.exists()
+
+def test_keys_with_a_public_https_url_and_a_token_give_atlas():
+    atlas = Atlas.from_keys({"url": "https://atlas.example.com/", "token": "tok"})
+    assert atlas is not None and atlas.setup.url == "https://atlas.example.com"
+    assert Atlas.from_keys({"url": "https://atlas.example.com"}) is None and Atlas.from_keys(None) is None

@@ -47,11 +47,12 @@ def legacy_path():
 
 
 class MemorySync:
-    def __init__(self, laptops, activity=None, phone=None, phone_paired=lambda: False):
+    def __init__(self, laptops, activity=None, phone=None, phone_paired=lambda: False, seed_legacy: bool = True):
         self.laptops = laptops
         self.activity = activity
         self.phone = phone                  # PhoneLink, when the phone takes part
         self.phone_paired = phone_paired
+        self.seed_legacy = seed_legacy      # the server's old memory.md goes to an owner profile only
         self._lock = threading.Lock()
 
     # --- devices: laptops over their channel, the phone over its commands ------------------------
@@ -148,7 +149,7 @@ class MemorySync:
     def _seed_legacy(self, states: dict[str, dict[str, Any]]) -> bool:
         path = legacy_path()
         laptops = sorted(k for k in states if k != PHONE)   # only a laptop can take it (it commits)
-        if not path.exists() or not laptops:
+        if not self.seed_legacy or not path.exists() or not laptops:
             return False
         # The device adopts it (empty repository) or adds the notes it lacks (as one commit); either way
         # the next round shares it with the other devices.

@@ -30,7 +30,6 @@ echo 'CLAUDE_CODE_OAUTH_TOKEN=…' | sudo tee /etc/rigsby/env >/dev/null
 sudo chown root:$(id -gn) /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
 ```
 
-Slack actions use claude.ai connectors, so use a claude.ai login (not an API key) if you use Slack.
 
 ## 3. Rigsby
 
@@ -110,8 +109,9 @@ Devices paired with the older pairing codes keep working.
 
 ## 7. Connectors and memory
 
-They live with the agent, so set them up on the server: `rigsby-server slack setup`,
-`rigsby-server github setup` (after `gh auth login` as the service user), `rigsby-server atlas setup --url http://127.0.0.1:8000` (Atlas on the same instance; see its `deploy/README.md`).
+Nothing to set up here. Slack (webhooks), GitHub (a token) and Atlas (its URL and token) are each
+profile's own and stay on its laptops (`rigsby slack|github|atlas` on a laptop); the server borrows
+them for a run and stores none.
 The memory lives on your devices, not here: an old `~/.config/rigsby/memory.md` on the server is handed to the first laptop that syncs and then deleted.
 
 Claude Code tasks now run against the server's copies of repositories, not your laptop's.

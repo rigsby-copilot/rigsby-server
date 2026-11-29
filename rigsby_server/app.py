@@ -9,6 +9,9 @@
 Plain ws:// on its own port; in production nginx terminates TLS in front of it (deploy/). Every
 message is also sealed with the device's pairing key, so TLS is not what keeps commands safe.
 
+Each email on the allowlist is its own profile (profiles.py): a connection is handed to the profile
+of the device that made it, and everything below is scoped to that profile.
+
 Requests a laptop may make:
     status                                     phone, run and connector state
     run.start {objective, spoken?, selected_text?, source?, previous?, model?, max_steps?} -> {run_id}
@@ -34,25 +37,15 @@ from typing import Any, Callable
 
 from websockets.sync.server import ServerConnection, serve
 
-from rigsby_server.clipboard import Clipboard
-from rigsby_server import history
-from rigsby_server.connectors.atlas import Atlas
-from rigsby_server.connectors.github import GitHub
-from rigsby_server.connectors.slack import SlackConnector
-from rigsby_core.channel import Peer, RemoteError
-from rigsby_core import crypto
-from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
+from rigsby_core.channel import Peer
 from rigsby_core.handshake import CLOSE_UNAUTHORIZED, HandshakeError, server_side
 from rigsby_server import devices
 from rigsby_server import mail
+from rigsby_server.activity import Activity
 from rigsby_server.enrollment import Enrollment
-from rigsby_server.jobs import JobRelay, laptop_name
-from rigsby_server.phone_voice import PhoneAsker, PhoneVoice
-from rigsby_server.sync import MemorySync
-from rigsby_server.activity import Activity, LoggedPhone
-from rigsby_server.laptops import Laptops
-from rigsby_server.phone_link import PhoneLink
-from rigsby_server.runs import Runs, default_orchestrator
+from rigsby_server.profiles import LEGACY, ProfileHub, Profiles
+from rigsby_server.rooms import RoomRegistry
+from rigsby_server.runs import default_orchestrator
 
 DEFAULT_PORT = 8770
 MAX_MESSAGE = 32 * 1024 * 1024  # screenshots
@@ -63,40 +56,47 @@ log = logging.getLogger("rigsby.server")
 
 
 class RigsbyServer:
+    """Sign-in, the public activity log, and each connection handed to its device's profile (profiles.py)."""
+
     def __init__(self, host: str = "0.0.0.0", port: int = DEFAULT_PORT, *, model: str | None = None,
                  max_steps: int = 25, make_orchestrator: Callable[..., Any] = default_orchestrator,
                  mailer: Any = "env"):
         self.host = host
         self.port = port
-        self.phone = PhoneLink()
-        self.laptops = Laptops()
         self.activity = Activity()
         self.enrollment = Enrollment(mail.from_env() if mailer == "env" else mailer, self.activity)
-        self.sync = MemorySync(self.laptops, self.activity, phone=self.phone,
-                               phone_paired=lambda: devices.phone() is not None)
-        self.runs = Runs(self.phone, self.laptops, model=model, max_steps=max_steps,
-                         make_orchestrator=make_orchestrator, activity=self.activity, sync=self.sync)
-        self.clipboard = Clipboard(self.laptops, self.phone, self.activity)
-        self.jobs = JobRelay(self.laptops, self.phone, self.activity)
-        self.runs.jobs = self.jobs
-        self.voice = PhoneVoice(self.phone, self.runs)
-        self.phone_asker = PhoneAsker(self.phone, self.activity)
-        self.runs.phone_asker = self.phone_asker
-        self.phone.on_event = self._phone_event
+        self.profiles = Profiles(activity=self.activity, model=model, max_steps=max_steps,
+                                 make_orchestrator=make_orchestrator)
+        self.rooms = RoomRegistry(self.profiles, self.activity)
+        self.profiles.on_new = self._new_profile
+        self.legacy = self.profiles.get(LEGACY)
         self._server = None
         self._thread: threading.Thread | None = None
 
-    def _phone_event(self, name: str) -> None:
-        if name == "clipboard":
-            self.clipboard.from_phone()
-        elif name == "voice":
-            self.voice.from_phone()
-        elif name == "jobs":
-            self.jobs.to_phone()
-        elif name == "job_action":
-            self.jobs.from_phone()
-        elif name == "answer":
-            self.phone_asker.answered()
+    def _new_profile(self, hub: ProfileHub) -> None:
+        """Called once per profile, when it is first used: the phone's room screen (rooms.py)."""
+
+        def phone_event(hub: ProfileHub, name: str) -> None:
+            if name == "rooms":
+                self.rooms.to_phone(hub)
+            elif name == "room_action":
+                self.rooms.from_phone(hub)
+
+        hub.on_phone_event = phone_event
+
+    # The legacy profile's parts, under the names they had when the server served one profile (tests,
+    # and servers whose devices signed in before profiles existed).
+    phone = property(lambda self: self.legacy.phone)
+    laptops = property(lambda self: self.legacy.laptops)
+    runs = property(lambda self: self.legacy.runs)
+    sync = property(lambda self: self.legacy.sync)
+    clipboard = property(lambda self: self.legacy.clipboard)
+    jobs = property(lambda self: self.legacy.jobs)
+    voice = property(lambda self: self.legacy.voice)
+    phone_asker = property(lambda self: self.legacy.phone_asker)
+
+    def profile(self, email: str) -> ProfileHub:
+        return self.profiles.get(email)
 
     # --- lifecycle --------------------------------------------------------------------------------
 
@@ -121,15 +121,21 @@ class RigsbyServer:
         if self._server is not None:
             self._server.shutdown()
             self._server = None
-        self.phone.close()
+        for hub in self.profiles.all():
+            hub.close()
 
     # --- HTTP and connections -------------------------------------------------------------------
+
+    def _counts(self) -> dict[str, Any]:
+        """Across every profile, as numbers only (the public endpoints say nothing about who)."""
+        hubs = self.profiles.all()
+        return {"phone_connected": any(h.phone.connected for h in hubs),
+                "laptops": sum(len(h.laptops.connected()) for h in hubs)}
 
     def _process_request(self, connection: ServerConnection, request):
         path = request.path.split("?", 1)[0]
         if path == "/health":
-            body = json.dumps({"service": "rigsby-server", "phone_connected": self.phone.connected,
-                               "laptops": len(self.laptops.connected())})
+            body = json.dumps({"service": "rigsby-server", **self._counts()})
             response = connection.respond(HTTPStatus.OK, body + "\n")
             response.headers["Content-Type"] = "application/json"
             return response
@@ -145,41 +151,47 @@ class RigsbyServer:
             self.enrollment.handle(ws)
             return
         role = ROLES[path]
+        found: list[devices.Device] = []   # the device, looked up once during the handshake
+
+        def key_for(key_id: str) -> bytes | None:
+            device = devices.find(role, key_id)
+            if device is not None:
+                found.append(device)
+            return device.key if device is not None else None
+
         try:
-            key, hello, challenge = server_side(ws, role, lambda key_id: _key(role, key_id))
+            key, hello, challenge = server_side(ws, role, key_for)
         except HandshakeError as e:
             log.warning("Refused a %s connection from %s: %s", role, ws.remote_address, e)
             self.activity.refused(role)
             ws.close(CLOSE_UNAUTHORIZED, str(e)[:120])
             return
         key_id = str(hello.get("key_id"))
+        hub = self.profiles.get(found[-1].email)
         log.info("%s %s connected from %s", role.capitalize(), key_id, ws.remote_address)
         self.activity.connected(role)
         try:
             if role == "phone":
-                threading.Thread(target=self._sync_when_phone_connects, daemon=True, name="rigsby-memory-sync").start()
-                self.phone.serve(ws, key, hello)
+                hub.serve_phone(ws, key, hello)
             else:
                 this: list[Peer] = []  # the connection, for the handlers (a run's questions go back to it)
                 peer = Peer(ws, key, challenge, sending="down", receiving="up",
-                            handlers=self._laptop_handlers(key_id, lambda: this[0] if this else None),
-                            on_event=lambda name, p: self._laptop_event(key_id, name, p))
+                            handlers=self._laptop_handlers(hub, key_id, lambda: this[0] if this else None),
+                            on_event=lambda name, p: hub.laptop_event(key_id, name, p))
                 this.append(peer)
-                self.laptops.attach(key_id, peer)
+                hub.laptops.attach(key_id, peer)
                 try:
                     peer.run()
                 finally:
-                    self.laptops.detach(key_id, peer)
+                    hub.laptops.detach(key_id, peer)
+                    self._laptop_gone(hub, key_id)
         finally:
             log.info("%s %s disconnected", role.capitalize(), key_id)
             self.activity.disconnected(role)
 
-    def _sync_when_phone_connects(self) -> None:
-        deadline = time.monotonic() + 10
-        while not self.phone.connected and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if self.phone.connected:
-            self.sync.announce("phone")
+    def _laptop_gone(self, hub: ProfileHub, key_id: str) -> None:
+        """A laptop connection ended: forget the rooms it announced, once it has no connection left."""
+        self.rooms.gone(hub, key_id)
 
     # --- laptop requests --------------------------------------------------------------------------
 
@@ -192,15 +204,16 @@ class RigsbyServer:
                     after = max(0, int(part[len("after="):]))
                 except ValueError:
                     pass
-        body = json.dumps({"boot": self.activity.boot, "phone_connected": self.phone.connected, "laptops": len(self.laptops.connected()),
-                           "running": self.runs.current() is not None, "events": self.activity.since(after)})
+        running = any(h.runs.current() is not None for h in self.profiles.all())
+        body = json.dumps({"boot": self.activity.boot, **self._counts(), "running": running,
+                           "events": self.activity.since(after)})
         response = connection.respond(HTTPStatus.OK, body + "\n")
         response.headers["Content-Type"] = "application/json"
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def _laptop_handlers(self, key_id: str, connection=lambda: None) -> dict[str, Any]:
-        handlers = self._laptop_methods(key_id, connection)
+    def _laptop_handlers(self, hub: ProfileHub, key_id: str, connection=lambda: None) -> dict[str, Any]:
+        handlers = {**hub.laptop_methods(key_id, connection), **self._extra_laptop_methods(hub, key_id)}
 
         def logged(method: str, handler):
             def run(p: dict[str, Any]):
@@ -210,64 +223,13 @@ class RigsbyServer:
 
         return {method: logged(method, handler) for method, handler in handlers.items()}
 
-    def _laptop_methods(self, key_id: str, connection=lambda: None) -> dict[str, Any]:
+    def _extra_laptop_methods(self, hub: ProfileHub, key_id: str) -> dict[str, Any]:
+        """Requests that reach beyond the laptop's profile: only through a room it presented (rooms.py)."""
         return {
-            "status": lambda p: self.status(),
-            "run.start": lambda p: self.runs.start(p, key_id, connection()),
-            "run.cancel": lambda p: self.runs.cancel(str(p.get("run_id", ""))),
-            "run.status": lambda p: self.runs.status(str(p.get("run_id", ""))),
-            "phone.call": self._phone_call,
-            "runs.list": lambda p: history.list_runs(int(p.get("limit") or history.MAX_RUNS)),
-            "runs.get": lambda p: history.read_run(str(p.get("id", ""))),
-            "runs.screenshot": self._screenshot,
-            "sync.announce": lambda p: self.sync.announce(key_id, p),
-            "clip.send": lambda p: self.clipboard.from_laptop(key_id, p),
-            "jobs.create": lambda p: self.jobs.create(p, created_by=laptop_name(key_id), requester=key_id),
-            "jobs.list": lambda p: self.jobs.list(),
-            "jobs.cancel": self.jobs.cancel,
+            "rooms.announce": lambda p: self.rooms.announce(hub, key_id, p),
+            "rooms.check": lambda p: self.rooms.check(hub, key_id, p),
+            "room.sync": lambda p: self.rooms.sync(hub, key_id, p),
         }
-
-    def _laptop_event(self, key_id: str, name: str, p: dict[str, Any]) -> None:
-        if name == "job.changed":
-            self.jobs.changed(key_id, p)
 
     def status(self) -> dict[str, Any]:
-        run = self.runs.current()
-        slack, github, atlas = SlackConnector.from_config(), GitHub.from_config(), Atlas.from_config()
-        return {
-            "phone_paired": devices.phone() is not None,
-            "phone": self.phone.health(),
-            "laptops": self.laptops.connected(),
-            "run": run.status_json() if run is not None else None,
-            "connectors": {"slack": slack is not None, "github": github is not None, "atlas": atlas is not None},
-        }
-
-    def _phone_call(self, p: dict[str, Any]) -> dict[str, Any]:
-        if devices.phone() is None:
-            raise RemoteError("unreachable", "No phone is signed in to the Rigsby server (in Rigsby Operator: Sign in with email).")
-        binary = bool(p.get("binary"))
-        try:
-            result = LoggedPhone(self.phone, self.activity, "Laptop").call(
-                str(p["path"]), p.get("payload") or {}, binary=binary, retries=int(p.get("retries") or 0),
-                timeout=p.get("timeout"))
-        except CommandError as e:
-            raise RemoteError("command", e.message, e.code) from e
-        except OperatorUnreachable as e:
-            raise RemoteError("unreachable", str(e)) from e
-        except OperatorAuthError as e:
-            raise RemoteError("auth", str(e)) from e
-        except OperatorError as e:
-            raise RemoteError("operator", str(e)) from e
-        if binary:
-            meta, data = result
-            return {"meta": meta, "data_b64": crypto.b64(data)}
-        return {"data": result}
-
-    def _screenshot(self, p: dict[str, Any]) -> dict[str, Any] | None:
-        data = history.screenshot(str(p.get("id", "")), str(p.get("name", "")))
-        return None if data is None else {"data_b64": crypto.b64(data)}
-
-
-def _key(role: str, key_id: str) -> bytes | None:
-    device = devices.find(role, key_id)
-    return device.key if device is not None else None
+        return self.legacy.status()

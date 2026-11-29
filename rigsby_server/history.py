@@ -15,12 +15,22 @@ SHOT = re.compile(r"^step_\d{2,}\.png$")
 MAX_RUNS = 300
 
 
-def list_runs(limit: int = MAX_RUNS) -> list[dict[str, Any]]:
-    root = config.runs_dir()
-    if not root.exists():
-        return []
+def _roots(roots: list[Path] | None) -> list[Path]:
+    return roots if roots else [config.runs_dir()]
+
+
+def _find(run_id: str, roots: list[Path] | None) -> Path | None:
+    for root in _roots(roots):
+        if (root / run_id).is_dir():
+            return root / run_id
+    return None
+
+
+def list_runs(limit: int = MAX_RUNS, roots: list[Path] | None = None) -> list[dict[str, Any]]:
+    """The runs in `roots` (a profile's folders; default: the runs folder), newest first."""
+    found = [p for root in _roots(roots) if root.exists() for p in root.iterdir() if RUN_ID.match(p.name)]
     runs = []
-    for d in sorted((p for p in root.iterdir() if RUN_ID.match(p.name)), reverse=True)[:limit]:
+    for d in sorted(found, key=lambda p: p.name, reverse=True)[:limit]:
         task = _read_task(d)
         if task is None:
             continue
@@ -38,11 +48,11 @@ def list_runs(limit: int = MAX_RUNS) -> list[dict[str, Any]]:
     return runs
 
 
-def read_run(run_id: str) -> dict[str, Any] | None:
+def read_run(run_id: str, roots: list[Path] | None = None) -> dict[str, Any] | None:
     if not RUN_ID.match(run_id):
         return None
-    d = config.runs_dir() / run_id
-    task = _read_task(d)
+    d = _find(run_id, roots)
+    task = _read_task(d) if d is not None else None
     if task is None:
         return None
     task["id"] = run_id
@@ -50,11 +60,12 @@ def read_run(run_id: str) -> dict[str, Any] | None:
     return task
 
 
-def screenshot(run_id: str, name: str) -> bytes | None:
+def screenshot(run_id: str, name: str, roots: list[Path] | None = None) -> bytes | None:
     if not (RUN_ID.match(run_id) and SHOT.match(name)):
         return None
-    f = config.runs_dir() / run_id / name
-    return f.read_bytes() if f.is_file() else None
+    d = _find(run_id, roots)
+    f = d / name if d is not None else None
+    return f.read_bytes() if f is not None and f.is_file() else None
 
 
 def _read_task(d: Path) -> dict[str, Any] | None:
