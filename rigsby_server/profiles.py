@@ -23,7 +23,7 @@ from typing import Any, Callable
 from rigsby_core import config, crypto
 from rigsby_core.channel import Peer, RemoteError
 from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
-from rigsby_server import devices, history
+from rigsby_server import devices, history, profile
 from rigsby_server.activity import Activity, LoggedPhone
 from rigsby_server.clipboard import Clipboard
 from rigsby_server.jobs import JobRelay, laptop_name
@@ -91,6 +91,8 @@ class ProfileHub:
             self.sync.announce("phone")
 
     def phone_event(self, name: str) -> None:
+        if self.email != LEGACY and not profile.allowed(self.email):
+            return   # no longer allowed: it is being signed out (app.py)
         if name == "clipboard":
             self.clipboard.from_phone()
         elif name == "voice":
