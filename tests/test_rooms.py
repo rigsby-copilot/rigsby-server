@@ -225,3 +225,60 @@ def test_the_portal_creates_joins_edits_and_leaves(team):
     assert call(ben, "GET", "/api/rooms/nosuchroom/conflict")[0] == 400
     for p in portals.values():
         p.stop()
+
+
+def test_the_room_command_creates_joins_shows_edits_and_leaves(team, monkeypatch, capsys):
+    """`rigsby room …` on each laptop, through its portal (as with `rigsby start`)."""
+    import io
+
+    from rigsby_client import cli, room_cli
+    from rigsby_client.portal.server import PortalServer, RemoteBackend
+
+    server, lap = team
+    portals = {}
+    for who in ("asha", "ben"):
+        portals[who] = PortalServer(None, port=0, backend=RemoteBackend(lap[who].link))
+        portals[who].start()
+    current = {"who": "asha"}
+    monkeypatch.setattr(room_cli, "portal_url", lambda: portals[current["who"]].url)
+
+    def rigsby(who, *argv, stdin=""):
+        current["who"] = who
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+        code = cli.main(["room", *argv])
+        return code, capsys.readouterr().out
+
+    code, out = rigsby("asha", "create", "Launch", "-r", "Backend", "--passkey-stdin", stdin="correct horse\n")
+    assert code == 0 and "Created launch" in out and "rigsby room join launch" in out
+    assert wait_for(lambda: joined(server, "asha", token("launch", "correct horse")), timeout=10)
+    code, out = rigsby("ben", "join", "launch", "--passkey-stdin", stdin="wrong passkey\n")
+    assert code == 1 and "No member of launch is online" in out
+    code, out = rigsby("ben", "join", "launch", "-r", "Design", "--passkey-stdin", stdin="correct horse\n")
+    assert code == 0 and "Joined launch" in out
+    assert wait_for(lambda: lap["ben"].collab().startswith("# launch"), timeout=10)
+
+    code, out = rigsby("ben", "list")
+    assert code == 0 and "launch" in out and "permanent" in out
+    code, out = rigsby("ben", "edit", "launch", "--file", "-", stdin="# launch\n\n- Ship on Friday\n")
+    assert code == 0 and "Saved" in out
+    assert wait_for(lambda: "Ship on Friday" in lap["asha"].collab(), timeout=15)
+    code, out = rigsby("asha", "me", "launch", "Backend", "and", "the", "API")
+    assert code == 0
+    code, out = rigsby("asha", "show", "launch")
+    assert "You <" in out and "Backend and the API" in out and "Ship on Friday" in out
+
+    code, out = rigsby("ben", "leave", "launch", "--yes")
+    assert code == 0 and "Previously connected" in out
+    code, out = rigsby("ben", "list")
+    assert "Previously connected:" in out
+    code, out = rigsby("ben", "show", "nosuchroom")
+    assert code == 1 and "not in a room called nosuchroom" in out
+    for p in portals.values():
+        p.stop()
+
+
+def test_the_room_command_needs_rigsby_running(monkeypatch, capsys):
+    from rigsby_client import cli, daemon
+
+    monkeypatch.setattr(daemon, "running", lambda: None)
+    assert cli.main(["room", "list"]) == 1 and "rigsby start" in capsys.readouterr().out
