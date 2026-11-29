@@ -173,3 +173,19 @@ def test_keys_come_from_the_starting_laptop_first_then_the_profiles_others():
     assert connector_keys(Laptops(), "work") == {"slack": {"bot_token": "work"}, "github": {"token": "t"}}
     assert connector_keys(Laptops(), "home") == {"slack": {"bot_token": "home"}, "github": {"token": "t"}}
     assert connector_keys(Laptops(), None)["slack"] == {"bot_token": "work"}   # from the phone: any laptop
+
+
+def test_signing_out_makes_the_server_forget_the_laptop(home, capsys):
+    from rigsby_client import cli
+
+    server = start_server()
+    settings = ServerSettings(url(server), crypto.b64(BEN_LAPTOP), crypto.key_id(BEN_LAPTOP), 0, BEN)
+    other = link(server, BEN_LAPTOP)                   # e.g. `rigsby start` still connected
+    assert wait_for(lambda: crypto.key_id(BEN_LAPTOP) in server.profile(BEN).laptops.connected())
+    assert cli._server_forgets(settings)
+    assert devices.find("laptop", crypto.key_id(BEN_LAPTOP)) is None
+    assert wait_for(lambda: crypto.key_id(BEN_LAPTOP) not in server.profile(BEN).laptops.connected())
+    with pytest.raises(Exception):
+        link(server, BEN_LAPTOP)                       # the key no longer gets in
+    assert devices.find("laptop", crypto.key_id(ASHA_LAPTOP)) is not None   # nobody else is touched
+    other.close(); server.stop()

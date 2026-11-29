@@ -119,7 +119,20 @@ class ProfileHub:
             "jobs.create": lambda p: self.jobs.create(p, created_by=laptop_name(key_id), requester=key_id),
             "jobs.list": lambda p: self.jobs.list(),
             "jobs.cancel": self.jobs.cancel,
+            "device.signout": lambda p: self._sign_out(key_id, connection()),
         }
+
+    def _sign_out(self, key_id: str, peer: Peer | None) -> dict[str, Any]:
+        """`rigsby signout`: forget this laptop's key; its other connections end, and it can't connect
+        again until it signs in anew. Only the laptop itself can ask (it is the one authenticated)."""
+        gone = devices.remove(key_id)
+        for other in self.laptops._of(key_id):
+            if other is not peer:
+                other.close()
+        if peer is not None:   # after the reply has gone out
+            threading.Timer(0.5, peer.close).start()
+        log.info("Laptop %s signed out", key_id)
+        return {"removed": gone is not None}
 
     def laptop_event(self, key_id: str, name: str, p: dict[str, Any]) -> None:
         if name == "job.changed":
