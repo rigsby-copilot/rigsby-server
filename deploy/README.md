@@ -34,14 +34,14 @@ sudo chown root:$(id -gn) /etc/rigsby/env && sudo chmod 640 /etc/rigsby/env
 ## 3. Rigsby
 
 ```bash
-git clone https://github.com/Rahul-Baradol/rigsby.git ~/rigsby && cd ~/rigsby
-python3 install.py server               # answer yes to the systemd service
+git clone https://github.com/rigsby-copilot/rigsby-server.git ~/rigsby-server && cd ~/rigsby-server
+python3 install.py               # answer yes to the systemd service
 curl http://127.0.0.1:8770/health       # the server answers locally
 ```
 
 The installer installs uv if needed, puts `rigsby-server` on your PATH (an editable install of this
 checkout), and writes `/etc/systemd/system/rigsby-server.service` from `deploy/rigsby-server.service`
-for your user. To update later: `git pull && python3 install.py server -y` (or just
+for your user. To update later: `git pull && python3 install.py -y` (or just
 `git pull && sudo systemctl restart rigsby-server` when no dependencies changed).
 
 ## 4. nginx and HTTPS
@@ -70,8 +70,8 @@ sudo certbot renew --dry-run                           # renewal works with the 
 page, which polls `/activity.json` every few seconds. It shows only kinds of events ("Laptop started
 a run", "Claude chose the next step: tap", "Rigsby asked the phone to lock"), never prompts, typed
 text, apps, screen content, Slack or GitHub details, device names or IP addresses
-(`server/rigsby_server/activity.py`). It does show *when* Rigsby is used. After pulling a new
-version of the page, `python3 install.py server` copies it there again (or by hand:
+(`rigsby_server/activity.py`). It does show *when* Rigsby is used. After pulling a new
+version of the page, `python3 install.py` copies it there again (or by hand:
 `sudo cp deploy/activity/index.html /var/www/rigsby/`).
 
 ## 5. Email sign-in (Resend)
@@ -101,7 +101,7 @@ Devices sign in with a 6-digit code emailed from `no-reply@rigsby.rahulbaradol.i
 The clients have this server's URL built in (`RIGSBY_SERVER_URL`, default
 `https://server.rigsby.rahulbaradol.in`), so neither asks for it.
 
-- Phone: Rigsby Operator → **Start Rigsby** → your email → the code from the email.
+- Phone: Rigsby Android → **Start Rigsby** → your email → the code from the email.
 - Laptop: `rigsby setup` (your email, then the code), then `rigsby start`.
 - `rigsby status` shows the phone connected; `rigsby-server devices` lists both, with the email.
 

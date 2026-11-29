@@ -1,11 +1,11 @@
-# systemd unit for the Rigsby server. `python3 install.py server` fills in the @...@ placeholders and
+# systemd unit for the Rigsby server. `python3 install.py` fills in the @...@ placeholders and
 # installs it as /etc/systemd/system/rigsby-server.service. By hand: replace them (e.g. @USER@ = ubuntu,
 # @HOME@ = /home/ubuntu, @RIGSBY_SERVER@ = /home/ubuntu/.local/bin/rigsby-server) and copy it there.
 #
 # Runs `rigsby-server` (an editable uv tool install of this checkout) as the user who installed it,
 # listening on 127.0.0.1:8770 only; nginx terminates TLS in front of it (deploy/nginx-rigsby.conf).
 [Unit]
-Description=Rigsby server (agent for Rigsby Operator and laptop clients)
+Description=Rigsby server (agent for Rigsby Android and laptop clients)
 After=network-online.target
 Wants=network-online.target
 
