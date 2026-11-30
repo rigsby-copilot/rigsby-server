@@ -35,6 +35,7 @@ PHONE_COMMANDS = {
     "/input/double_tap": "double-tap",
     "/input/back": "go back",
     "/input/home": "go home",
+    "/input/notifications": "show its notifications",
     "/input/text": "type text",
     "/app/list": "list its apps",
     "/app/launch": "open an app",
@@ -72,6 +73,7 @@ LAPTOP_REQUESTS = {
 # Frequent polling, not worth a line: status, run.status. phone.call is logged by the phone command.
 
 RUN_SOURCES = {"cli": "from the terminal", "voice": "by voice", "portal": "from the portal", "trigger": "from a trigger",
+               "phone_message": "to show a new message",
                "room_request": "for someone's request in a room"}
 
 RUN_ENDINGS = {

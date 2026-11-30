@@ -93,32 +93,48 @@ class Laptops:
             except ChannelClosed:
                 pass
 
-    def _peer_for(self, prefer: str | None, prefer_peer: Peer | None = None) -> Peer | None:
-        """The connection that started the run, else that laptop's newest, else any laptop's."""
-        if prefer_peer is not None and not prefer_peer.closed.is_set():
+    def _peer_for(self, prefer: str | None, prefer_peer: Peer | None = None,
+                  skip: list[Peer] | tuple = ()) -> Peer | None:
+        """The connection that started the run, else that laptop's newest, else any laptop's; never one in `skip`."""
+        if prefer_peer is not None and not prefer_peer.closed.is_set() and prefer_peer not in skip:
             return prefer_peer
-        if prefer and (mine := self._of(prefer)):
+        if prefer and (mine := [p for p in self._of(prefer) if p not in skip]):
             return mine[-1]
         with self._lock:
-            alive = [p for ps in self._peers.values() for p in ps if not p.closed.is_set()]
+            alive = [p for ps in self._peers.values() for p in ps if not p.closed.is_set() and p not in skip]
         return alive[-1] if alive else None
 
     def ask(self, prefer: str | None, method: str, params: dict[str, Any], timeout: float,
-            cancel: threading.Event, prefer_peer: Peer | None = None) -> Any | None:
-        """Ask a laptop and wait for the answer; None on timeout, cancel, or no laptop in time."""
+            cancel: threading.Event, prefer_peer: Peer | None = None, problems: list[str] | None = None) -> Any | None:
+        """Ask a laptop and wait for the answer; None on timeout, cancel, or no laptop in time. A laptop that
+        fails to show the question is passed over for another connection. Why there is no answer goes in `problems`."""
         deadline = time.monotonic() + timeout
+        problems = problems if problems is not None else []
+        failed: list[Peer] = []
+        asked = False
         while not cancel.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if not failed:
+                    problems.append("nobody answered in time" if asked else "no laptop was connected to ask on")
                 return None
-            peer = self._peer_for(prefer, prefer_peer)
+            peer = self._peer_for(prefer, prefer_peer, failed)
+            if peer is None and failed:
+                return None   # every connection failed to show it: say so now rather than wait
             if peer is None:
                 with self.changed:
                     self.changed.wait(min(1.0, remaining))
                 continue
             try:
+                asked = True
                 return peer.request(method, params, timeout=remaining, cancel=cancel)
-            except (TimeoutError, Cancelled, RemoteError):
+            except RemoteError as e:
+                failed.append(peer)
+                problems.append(f"the laptop couldn't show it ({e.code or e.kind})")
+            except TimeoutError:
+                problems.append("nobody answered in time")
+                return None
+            except Cancelled:
                 return None
             except ChannelClosed:
                 continue  # reconnecting: ask again on the next connection
@@ -138,6 +154,7 @@ class RemoteUI:
         self.run_id = run_id
         self.origin = origin
         self.cancel = cancel
+        self.approval_problem = ""   # why the last confirm() got no answer; "" if the user answered
 
     def info(self, message: str) -> None:
         self.laptops.broadcast("ui.info", {"run_id": self.run_id, "message": message})
@@ -160,13 +177,15 @@ class RemoteUI:
         device = "phone" if self._on_phone() else "laptop"
         if self.activity is not None:
             self.activity.approval_asked(device)
+        problems: list[str] = []
         if device == "phone":
             answer = self.phone_asker.ask("approval", action, reasons, APPROVAL_TIMEOUT, self.cancel)
         else:
             answer = self.laptops.ask(self.origin, "ui.confirm",
                                       {"run_id": self.run_id, "action": action, "reasons": reasons,
                                        **({"biometric": True} if biometric else {})},
-                                      APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer)
+                                      APPROVAL_TIMEOUT, self.cancel, prefer_peer=self.origin_peer, problems=problems)
+        self.approval_problem = problems[-1] if answer is None and problems else ""
         approved = bool(answer and answer.get("approved"))
         if self.activity is not None:
             self.activity.approval_answered(approved, device)

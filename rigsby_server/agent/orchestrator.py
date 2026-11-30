@@ -91,6 +91,8 @@ SETTLE_LIMITS = {"launch_app": (0.8, 3.0), "type_text": (0.15, 1.0), "wait": (0.
 DEFAULT_SETTLE_LIMITS = (0.25, 1.5)
 SETTLE_POLL = 0.15
 SETTLE_STABLE_READS = 2
+SHOW_MESSAGE = "phone_message"   # the run's source: a laptop's "new message" prompt was accepted
+UNLOCK_ACTION = "unlock the phone's lock screen with your saved pattern"   # laptops match this text (voice/ui.py)
 DEFAULT_SETTLE = 0.6  # after unlocking or the user acting on the phone
 
 
@@ -111,7 +113,9 @@ class Orchestrator:
         atlas: Atlas | None = None,
         memory=None,
         jobs=None,
+        user: str = "",
     ):
+        self.user = user  # who this run is for ("Name <email>"), so the model never takes someone else for them
         self.phone = phone
         # The last run's context (task + in-memory screenshots), for the relay to the laptops (run_relay.py).
         self.last_context: TaskContext | None = None
@@ -149,7 +153,7 @@ class Orchestrator:
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
             or (self.jobs is not None and _MENTIONS_CODE.search(objective))
             or self._mentions_room(objective)
-        )
+        ) or source == SHOW_MESSAGE
         if self.phone_active and self.phone is None:
             task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
                                            "In Rigsby Operator: Sign in with email")
@@ -179,7 +183,10 @@ class Orchestrator:
             self._lock_directly(ctx)
             return task
         try:
-            self._loop(ctx)
+            if source == SHOW_MESSAGE:
+                self._show_notifications(ctx)
+            else:
+                self._loop(ctx)
         except (KeyboardInterrupt, TaskCancelled):
             task.finish(TaskStatus.CANCELLED, "Cancelled by the user.")
         except OperatorError as e:
@@ -338,7 +345,7 @@ class Orchestrator:
                 if guard := safety.confirmation_reason(action, obs):
                     reasons.append(f"safety check: {guard}")
                 if reasons and not self.ui.confirm(self.describe_for_user(action, obs), reasons):
-                    step.result = StepResult(False, "the user declined this action; do not retry it, ask or finish")
+                    step.result = self._not_approved("this action")
                 elif self.dry_run:
                     step.result = StepResult(True, "dry run: not executed")
                 else:
@@ -367,6 +374,33 @@ class Orchestrator:
 
         task.finish(TaskStatus.STEP_LIMIT, f"Stopped after {self.max_steps} steps without finishing.")
 
+    def _show_notifications(self, ctx: TaskContext) -> None:
+        """A message arrived and the user chose to see it: unlock (approved as always) and open the phone's
+        notifications. Fixed steps without the model, which sees nothing of the screen."""
+        def end(status: TaskStatus, summary: str) -> None:
+            ctx.task.finish(status, summary)
+
+        try:
+            state = self.phone.lock_state()
+            if state.get("locked"):
+                if not state.get("pattern_saved") or state.get("pattern_paused"):
+                    why = ("pattern unlock is paused after a failed attempt; set the pattern again in the Rigsby app"
+                           if state.get("pattern_saved") else "no unlock pattern is saved in the Rigsby app")
+                    return end(TaskStatus.FAILED, f"The phone is locked and {why}.")
+                if not self._approve_pattern(UNLOCK_ACTION, ["the phone is locked"]):
+                    problem = getattr(self.ui, "approval_problem", "")
+                    return end(TaskStatus.FAILED if problem else TaskStatus.CANCELLED,
+                               f"Not unlocked: {problem or 'you declined'}.")
+                self._check_cancel()
+                self.phone.unlock()
+                time.sleep(DEFAULT_SETTLE)
+            self._check_cancel()
+            self.phone.conn.call("/input/notifications")
+        except CommandError as e:
+            return end(TaskStatus.FAILED, f"Couldn't show the notifications: {e.message} "
+                                          "(this needs Rigsby Android 0.3.5 or newer).")
+        end(TaskStatus.COMPLETED, "The phone is showing its notifications.")
+
     def _lock_directly(self, ctx: TaskContext) -> None:
         decision = planner.Decision(screen_summary="", progress="The command only asks to lock the phone.",
                                     action=Action("lock_phone"), sensitive=False, sensitive_reason=None)
@@ -392,6 +426,12 @@ class Orchestrator:
         return bool(_MENTIONS_ROOM.search(objective)) or any(
             re.search(rf"\b{re.escape(w)}\b", objective, re.IGNORECASE) for w in words if len(w) >= 3)
 
+    def _not_approved(self, what: str) -> StepResult:
+        if problem := getattr(self.ui, "approval_problem", ""):
+            return StepResult(False, f"not done: no approval was given for {what} because {problem}. The user did NOT "
+                                     "decline it. Do not retry it; tell the user this.")
+        return StepResult(False, f"the user declined {what}; do not retry it, ask or finish")
+
     def _room(self, action, decision: planner.Decision) -> StepResult:
         """A message (or request) to the people in a room: always approved by the user, then sent by their laptop."""
         request = action.type == "room_request"
@@ -400,7 +440,7 @@ class Orchestrator:
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
-            return StepResult(False, "the user declined this message; do not retry it, ask or finish")
+            return self._not_approved("this message")
         if self.dry_run:
             return StepResult(True, "dry run: not executed")
         self._check_cancel()
@@ -440,7 +480,7 @@ class Orchestrator:
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
-            return StepResult(False, "the user declined this message; do not retry it, ask or finish")
+            return self._not_approved("this message")
         if self.dry_run:
             return StepResult(True, "dry run: not executed")
         self._check_cancel()
@@ -461,7 +501,7 @@ class Orchestrator:
         if decision.sensitive_reason:
             reasons.append(decision.sensitive_reason)
         if not self.ui.confirm(self.describe_for_user(action, None), reasons):
-            return StepResult(False, "the user declined starting this workflow; do not retry it, ask or finish")
+            return self._not_approved("starting this workflow")
         if self.dry_run:
             return StepResult(True, "dry run: not executed")
         self._check_cancel()
@@ -476,7 +516,7 @@ class Orchestrator:
         if action.type == "claude_code_job" and (decision.sensitive or self._source == "room_request"):
             reasons = ["hands work to Claude Code on a laptop"] + ([decision.sensitive_reason] if decision.sensitive_reason else [])
             if not self.ui.confirm(self.describe_for_user(action, None), reasons):
-                return StepResult(False, "the user declined this job; do not retry it, ask or finish")
+                return self._not_approved("this job")
         self._check_cancel()
         if action.type == "claude_code_job":
             return self.jobs.create(action["prompt"], action["folder"], action.get("laptop", ""), action.get("when", ""))
@@ -539,7 +579,7 @@ class Orchestrator:
             return
 
         if state.get("pattern_saved") and not state.get("pattern_paused") and not self.dry_run:
-            if self._approve_pattern("unlock the phone's lock screen with your saved pattern", ["the phone is locked"]):
+            if self._approve_pattern(UNLOCK_ACTION, ["the phone is locked"]):
                 try:
                     self.phone.unlock()
                     ctx.note("The phone was locked; it was unlocked with the saved pattern (user approved).")
@@ -699,7 +739,8 @@ class Orchestrator:
                     slack_as_user=self.slack.as_user if self.slack is not None else True,
                     github_default_repo=self.github.setup.default_repo if self.github is not None else "",
                     jobs=self.jobs is not None,
-                    atlas=self.atlas is not None, rooms=bool(getattr(self.memory, "rooms", "")))
+                    atlas=self.atlas is not None, rooms=bool(getattr(self.memory, "rooms", "")),
+                    user=self.user)
                 raw = self.reasoner.decide(prompt, content, planner.DECISION_SCHEMA)
                 return planner.fill_selection(planner.parse_decision(raw), ctx.task.selected_text)
             except ActionValidationError as e:

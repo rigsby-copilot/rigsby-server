@@ -7,11 +7,15 @@ that was disconnected at the end can still collect the result with `run.status`.
 
 from __future__ import annotations
 
+import functools
+import re
+import tempfile
 import threading
 import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from rigsby_server.connectors.atlas import Atlas
@@ -122,14 +126,26 @@ def connector_keys(laptops: Laptops, origin: str | None) -> dict[str, Any]:
     return keys
 
 
+@functools.lru_cache(maxsize=1)
+def neutral_dir() -> Path:
+    """An empty folder for the claude CLI to run in: no CLAUDE.md, and no one's name in its path."""
+    return Path(tempfile.mkdtemp(prefix="rigsby-claude-"))
+
+
+def user_label(email: str, name: str) -> str:
+    """Who a run is for, as the prompt says it: one line, whatever a laptop sent."""
+    name = re.sub(r"[^\w .'-]", "", " ".join(name.split()))[:40].strip()
+    return f"{name} <{email}>" if name and email else name or email
+
+
 def default_orchestrator(phone: Phone | None, ui: RemoteUI, cancel: threading.Event, *, model: str | None,
                          max_steps: int, memory=None, jobs=None,
-                         keys: dict[str, Any] | None = None) -> Orchestrator:
+                         keys: dict[str, Any] | None = None, user: str = "") -> Orchestrator:
     """`keys`: the profile's own connector keys for this run (connector_keys), kept only in memory."""
     from rigsby_server.agent.claude import ClaudeCLI
 
     keys = keys or {}
-    return Orchestrator(phone, ClaudeCLI(model=model), ui, max_steps=max_steps, cancel_event=cancel,
+    return Orchestrator(phone, ClaudeCLI(model=model, workdir=neutral_dir()), ui, user=user, max_steps=max_steps, cancel_event=cancel,
                         slack=SlackConnector.from_keys(keys.get("slack")),
                         github=GitHub.from_keys(keys.get("github")),
                         atlas=Atlas.from_keys(keys.get("atlas")), memory=memory, jobs=jobs)
@@ -196,6 +212,8 @@ class Runs:
             keys = connector_keys(self.laptops, None if run.origin == PHONE_ORIGIN else run.origin)
             if keys:
                 extra["keys"] = keys
+            if user := user_label(self.email, str(params.get("user_name") or "")):
+                extra["user"] = user
             orchestrator = self.make_orchestrator(phone, ui, run.cancel, model=params.get("model") or self.model,
                                                   max_steps=int(params.get("max_steps") or self.max_steps),
                                                   memory=DeviceMemory(self.laptops, run.origin, self.sync), **extra)
