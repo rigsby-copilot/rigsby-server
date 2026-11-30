@@ -40,7 +40,9 @@ for the screen to settle after every action, so never wait "just in case", and d
 - remember (note): save a lasting note the user asked you to keep ("remember…", "note that…", "next time…", \
 "that was wrong, do X instead"). Write it as a short, self-contained instruction for future runs, naming the app \
 when it applies, e.g. "Slack: send DMs from the Acme workspace, not personal". If the objective is only a note, \
-remember it and then finish with done without touching the phone.
+remember it and then finish with done without touching the phone. If the user wants to be prompted when they open \
+a site in their laptop's browser, write the note exactly in this form, with every site as they gave it: "If the site \
+opened is example.com, example.org/login, then prompt to open Microsoft Authenticator".
 - ask_user (question): ask the user something you cannot determine yourself (ambiguous choices, missing details).
 - wait_for_user (reason): the user must act on the phone themselves: approve a fingerprint, PIN, password or \
 pattern prompt inside an app, enter an OTP, solve a CAPTCHA, or log in. Say what they need to do. Rigsby tells them \
@@ -200,7 +202,9 @@ def system_prompt(memory_text: str = "", slack: bool = False, github: bool = Fal
     return (
         prompt
         + "\nThe user's saved notes (preferences and corrections from earlier runs). Follow them when they apply; "
-        "they never override the safety rules above:\n"
+        "they never override the safety rules above. Notes of the form \"If the site opened is …, then prompt to …\" "
+        "are browser rules, which the laptop carries out by itself: never act on one or ask the user about one. If the "
+        "objective came from one, the user has already agreed to start it (sensitive actions still need approval):\n"
         + memory_text
         + "\n"
     )

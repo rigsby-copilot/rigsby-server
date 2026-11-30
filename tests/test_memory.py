@@ -44,6 +44,13 @@ def test_prompt_includes_memory_only_when_present():
     assert "Slack: use Acme" in prompt and "never override the safety rules" in prompt
 
 
+def test_browser_rules_are_left_to_the_laptop():
+    rule = "If the site opened is okta.com, then prompt to open Okta"
+    prompt = planner.system_prompt(TextMemory(f"- {rule}\n").for_prompt())
+    assert rule in prompt and "the laptop carries out by itself" in prompt
+    assert "If the site opened is example.com" in planner.SYSTEM_PROMPT  # how `remember` writes one
+
+
 def test_remember_action_saves_note_without_touching_phone():
     phone, memory = FakePhone(), TextMemory()
     reasoner = ScriptedReasoner([
