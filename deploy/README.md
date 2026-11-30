@@ -41,8 +41,9 @@ curl http://127.0.0.1:8770/health       # the server answers locally
 
 The installer installs uv if needed, puts `rigsby-server` on your PATH (an editable install of this
 checkout), and writes `/etc/systemd/system/rigsby-server.service` from `deploy/rigsby-server.service`
-for your user. To update later: `git pull && python3 install.py -y` (or just
-`git pull && sudo systemctl restart rigsby-server` when no dependencies changed).
+for your user. To update later: `rigsby-server update --restart` (pulls this checkout, installs it again with uv and
+restarts the service), or `git pull && python3 install.py -y`, which also updates the service file and the
+activity page.
 
 ## 4. nginx and HTTPS
 

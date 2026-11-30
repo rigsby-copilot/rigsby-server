@@ -5,6 +5,7 @@
     rigsby-server allowlist [on|off]        only those emails (on, the default), or any email (off)
     rigsby-server mail-test EMAIL           send a test code, to check the Resend setup
     rigsby-server devices | unpair KEY_ID   signed-in devices
+    rigsby-server update [--restart]        update to the latest version (with uv)
 
 Slack, GitHub and Atlas aren't set up here: each profile keeps its own keys on its laptops
 (`rigsby slack|github|atlas` on a laptop), and the server holds none.
@@ -163,6 +164,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("unpair", help="sign a device out (forget its key)")
     p.add_argument("key_id")
     p.set_defaults(func=cmd_unpair)
+
+    from rigsby_server.updater import add_parser as add_update_parser
+
+    add_update_parser(sub)
 
     return parser
 
