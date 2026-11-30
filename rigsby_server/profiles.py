@@ -101,6 +101,8 @@ class ProfileHub:
             self.jobs.to_phone()
         elif name == "job_action":
             self.jobs.from_phone()
+        elif name == "whatsapp_message":   # no content: the laptops offer to unlock the phone and show it
+            self.laptops.broadcast("phone.message", {"app": "WhatsApp"})
         elif name == "answer":
             self.phone_asker.answered()
         elif self.on_phone_event is not None:

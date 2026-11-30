@@ -100,7 +100,7 @@ def test_pattern_approvals_ask_the_laptop_for_a_fingerprint():
     asked = []
 
     class Asker:
-        def ask(self, origin, method, params, timeout, cancel, prefer_peer=None):
+        def ask(self, origin, method, params, timeout, cancel, prefer_peer=None, problems=None):
             asked.append(params)
             return {"approved": True}
 

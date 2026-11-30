@@ -185,14 +185,26 @@ PHONE_NOT_OBSERVED = (
     "screen first."
 )
 
+# The claude CLI adds the signed-in Claude account's email and the server's folders to what the model sees.
+USER_PROMPT = """
+Who you work for:
+- The user is {user}. "I", "me" and "my" mean them.
+- Any other email address, name or folder given as the user's, or in the environment, belongs to whoever runs \
+this server. It is not the user: never use it, mention it, or take it as a sender, recipient or account.
+- Other people in the user's rooms, notes or Slack are not the user either.
+"""
+
+
 def system_prompt(memory_text: str = "", slack: bool = False, github: bool = False,
                   github_default_repo: str = "", atlas: bool = False, jobs: bool = False,
-                  slack_as_user: bool = True, rooms: bool = False) -> str:
+                  slack_as_user: bool = True, rooms: bool = False, user: str = "") -> str:
     """The system prompt (with the Slack/GitHub/Atlas/job actions that are set up), plus saved notes."""
     sender = "as the user" if slack_as_user else "as the user's Rigsby app (not as the user)"
     slack_prompt = SLACK_PROMPT.format(sender=sender) if slack else ""
     prompt = SYSTEM_PROMPT + slack_prompt + (ATLAS_PROMPT if atlas else "") + (JOBS_PROMPT if jobs else "")
     prompt += ROOMS_PROMPT if rooms else ""
+    if user:
+        prompt += USER_PROMPT.format(user=user)
     if github:
         prompt += GITHUB_PROMPT
         if github_default_repo:
