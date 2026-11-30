@@ -159,9 +159,14 @@ class JobRelay:
         job_id = str(params.get("id") or "").strip()
         if not job_id:
             raise RemoteError("invalid", "Which job? Give its id (rigsby jobs lists them)")
+        direct: RemoteError | None = None   # a Claude Code session the user started: Rigsby doesn't stop those
         for key_id, answer in self._ask_all("job.cancel", {"id": job_id}, LIST_TIMEOUT).items():
             if isinstance(answer, dict):
                 return self._annotate(answer, key_id)
+            if isinstance(answer, RemoteError) and answer.kind == "direct_session":
+                direct = answer
+        if direct is not None:
+            raise direct
         raise RemoteError("not_found", f"No job {job_id!r} on the laptops online")
 
     # --- events -----------------------------------------------------------------------------------

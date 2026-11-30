@@ -116,6 +116,7 @@ The server stores no jobs. `JobRelay` only passes them on.
 
 Runs reach the relay through `RunJobs`, which `Runs` gives the orchestrator.
 
+- **Sessions the user started directly** (`origin: "direct"`, from the laptops' `jobs.list`) are listed with the jobs. They can't be cancelled (`direct_session`), and runs for someone else's room request don't see them.
 - **Actions:** `claude_code_job (prompt, folder, laptop?, when?)`, `claude_code_jobs` and `claude_code_cancel (job_id)`, described to the model in `planner.JOBS_PROMPT`.
 - **Folder:** the model takes the folder and laptop from the user's saved notes. It asks, then remembers, when the notes don't say. A folder must be a full path (`/…` or `~/…`).
 - **Phone-free start:** objectives about code start without the phone (`_MENTIONS_CODE`).
