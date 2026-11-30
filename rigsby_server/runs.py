@@ -58,8 +58,10 @@ PHONE_ORIGIN = "phone"  # a run started by voice on the phone (no laptop connect
 class RunJobs:
     """Claude Code jobs for one run's orchestrator, as step results (the relay in jobs.py does the work)."""
 
-    def __init__(self, relay, origin: str | None):
+    def __init__(self, relay, origin: str | None, source: str = ""):
         self.relay = relay
+        # Someone else's request: its summary goes back to the room, so the user's own Claude Code sessions stay out.
+        self.hide_direct = source == "room_request"
         self.origin = origin or ""
         self.created_by = PHONE_ORIGIN if origin == PHONE_ORIGIN else (laptop_name(origin) if origin else "Rigsby")
 
@@ -82,7 +84,7 @@ class RunJobs:
         lines = []
         for lap in listing.get("laptops") or []:
             lines.append(f"laptop {lap['name']}: " + ("takes jobs" if lap["available"] else f"no jobs ({lap['reason']})"))
-        jobs = listing.get("jobs") or []
+        jobs = [j for j in listing.get("jobs") or [] if not (self.hide_direct and j.get("origin") == "direct")]
         for job in jobs[:15]:
             detail = job.get("progress") if job.get("status") == "running" else (job.get("error") or job.get("result") or "")
             detail = " ".join(str(detail).split())
@@ -208,7 +210,7 @@ class Runs:
         self.activity.run_started()
         try:
             phone = Phone(LoggedPhone(self.phone_link, self.activity, "Rigsby")) if devices.phone(self.email) is not None else None
-            extra = {"jobs": RunJobs(self.jobs, run.origin)} if self.jobs is not None else {}
+            extra = {"jobs": RunJobs(self.jobs, run.origin, str(params.get("source") or ""))} if self.jobs is not None else {}
             keys = connector_keys(self.laptops, None if run.origin == PHONE_ORIGIN else run.origin)
             if keys:
                 extra["keys"] = keys

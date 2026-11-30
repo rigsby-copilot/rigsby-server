@@ -505,3 +505,40 @@ def test_a_laptop_run_still_asks_the_laptop(home):  # noqa: F811
     assert wait_for(lambda: not server.phone.connected)
     assert ui._on_phone() is False      # phone offline: the laptops get it
     server.stop()
+
+
+# Claude Code sessions the user started directly (rigsby_client/claude_sessions.py) ----------------
+
+class _Sessions:
+    """Stands in for a laptop's ClaudeSessions."""
+
+    entry = {"id": "abcdef123456", "origin": "direct", "prompt": "my private work", "status": RUNNING, "updated_at": 1.0}
+
+    def shared(self):
+        return [dict(self.entry)]
+
+    def find(self, entry_id):
+        return self.entry["id"].startswith(entry_id)
+
+
+def test_direct_sessions_are_listed_but_not_cancelled(two):
+    server, mine, my_jobs, office, office_jobs = two
+    if not hasattr(office_jobs, "sessions"):
+        pytest.skip("the installed rigsby has no direct sessions yet")
+    office_jobs.sessions = _Sessions()
+    [job] = mine.request("jobs.list", {}, timeout=30)["jobs"]
+    assert (job["origin"], job["laptop_name"], job["laptop_online"]) == ("direct", "office mac", True)
+    with pytest.raises(RemoteError) as e:
+        mine.request("jobs.cancel", {"id": job["id"]}, timeout=30)
+    assert e.value.kind == "direct_session"
+
+
+def test_someone_elses_request_does_not_see_direct_sessions():
+    from rigsby_server.runs import RunJobs
+
+    class Relay:
+        def list(self):
+            return {"laptops": [], "jobs": [{**_Sessions.entry, "laptop_name": "mac"}]}
+
+    assert "my private work" in RunJobs(Relay(), None).list().message
+    assert "my private work" not in RunJobs(Relay(), None, "room_request").list().message
