@@ -1,8 +1,10 @@
 import json
 
 import httpx
+import pytest
 
 from rigsby_server.agent.orchestrator import Orchestrator
+from rigsby_core.connection import OperatorError
 from rigsby_server.connectors.slack import SlackConnector, with_signoff
 from rigsby_core.models.task import StepResult, TaskStatus
 from tests.fakes import AutoUI, FakePhone, ScriptedReasoner
@@ -159,6 +161,37 @@ def test_slack_works_without_a_paired_phone():
     task = Orchestrator(None, ScriptedReasoner(list(SLACK_RUN)), AutoUI(), slack=FakeSlack()).run(
         "slack Ravi that I'm late")
     assert task.status == TaskStatus.COMPLETED
+
+
+@pytest.mark.parametrize("objective", ['put a message "testing rigsby" on channel alaiy-hq', "DM Ravi that I'm late",
+                                       "post the release notes in #alaiy-hq", "message Ravi I'm late"])
+def test_a_message_that_does_not_say_slack_does_not_touch_the_phone(objective):
+    slack, reasoner = FakeSlack(), ScriptedReasoner(list(SLACK_RUN))
+    task = Orchestrator(UntouchablePhone(), reasoner, AutoUI(), slack=slack).run(objective)
+    assert task.status == TaskStatus.COMPLETED and slack.calls[-1][0] == "send"
+    assert "A message for a channel means Slack" in reasoner.system_prompts[0]
+
+
+class UnreachablePhone(FakePhone):
+    def device_info(self):
+        raise OperatorError("The phone is not connected to the Rigsby server")
+
+
+def test_an_unreachable_phone_does_not_stop_a_task_that_needs_none():
+    for phone in (UnreachablePhone(), None):
+        slack, reasoner = FakeSlack(), ScriptedReasoner(list(SLACK_RUN))
+        task = Orchestrator(phone, reasoner, AutoUI(), slack=slack).run("let Ravi know I'm late")   # no word for it
+        assert task.status == TaskStatus.COMPLETED and slack.calls[-1][0] == "send"
+        assert "The phone can't be used now" in reasoner.prompts[0][-1]["text"]
+
+
+def test_a_task_that_needs_an_unreachable_phone_says_so():
+    reasoner = ScriptedReasoner([decision({"type": "launch_app", "app": "Blinkit"})])
+    task = Orchestrator(UnreachablePhone(), reasoner, AutoUI(), slack=FakeSlack()).run("order a Coke on Blinkit")
+    assert task.status == TaskStatus.FAILED and task.summary.startswith("Can't reach the phone: ")
+    for objective in ("open Slack on my phone and scroll", "lock the phone"):   # plainly the phone: no model call
+        task = Orchestrator(UnreachablePhone(), ScriptedReasoner([]), AutoUI(), jobs=object()).run(objective)
+        assert task.status == TaskStatus.FAILED and "Can't reach the phone" in task.summary
 
 
 def test_declined_slack_message_is_not_sent():
