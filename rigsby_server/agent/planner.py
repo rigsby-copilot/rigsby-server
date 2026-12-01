@@ -86,6 +86,9 @@ too, report what you can. Asking for a screenshot again will not help on such sc
 
 SLACK_PROMPT = """
 Slack (the user's own Slack app; use it instead of the Slack app on the phone, it is much faster):
+- A message for a channel means Slack, also when the user doesn't say Slack. So does one for a person when no app \
+is named, if slack_lookup finds them; if it doesn't, ask_user which app. If the user names another app (WhatsApp, \
+SMS, email), it isn't Slack.
 - slack_lookup (query): find Slack people or channels by name; returns names with their IDs. Use it before \
 sending unless the history already shows the exact ID.
 - slack_send (to, text, to_name?): send a Slack message {sender}. to is the exact user ID (a direct \

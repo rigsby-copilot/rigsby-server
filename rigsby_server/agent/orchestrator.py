@@ -41,6 +41,9 @@ USER_WAIT_SECONDS = 300.0
 # decision), whereas a miss here wakes and unlocks the phone for a laptop-only task.
 # Spoken commands are transcribed, so include common mishearings ("git hub", "slag").
 _MENTIONS_SLACK = re.compile(r"\b(slack|slag|slacks)\b", re.IGNORECASE)
+# Words for a message that often mean Slack without naming it ("put a message on channel hq", "DM Ravi").
+_MENTIONS_MESSAGE = re.compile(
+    r"\b(channels?|messages?|messaging|msgs?|dms?|ping|post(?:s|ed|ing)?)\b|(?<!\w)#[a-z][\w-]+", re.IGNORECASE)
 # "…on my phone": the user asked for the phone itself, e.g. the Slack app there.
 _MENTIONS_PHONE = re.compile(r"\b(phone|mobile|android)\b", re.IGNORECASE)
 SLACK_NOT_SET_UP = ("Slack isn't set up for your profile, so Rigsby didn't use your phone's Slack app instead. "
@@ -150,27 +153,29 @@ class Orchestrator:
         # A Slack task usually needs no phone: start without it and connect only if the model asks.
         self.phone_active = not (
             (self.slack is not None and _MENTIONS_SLACK.search(objective))
+            or (self.slack is not None and _MENTIONS_MESSAGE.search(objective) and not _MENTIONS_PHONE.search(objective))
             or (self.github is not None and _MENTIONS_GITHUB.search(objective))
             or (self.atlas is not None and _MENTIONS_ATLAS.search(objective))
             or (self.jobs is not None and _MENTIONS_CODE.search(objective))
             or self._mentions_room(objective)
         ) or source == SHOW_MESSAGE
-        if self.phone_active and self.phone is None:
-            task.finish(TaskStatus.FAILED, "No phone is signed in to the Rigsby server yet. "
-                                           "In Rigsby Operator: Sign in with email")
-            return task
-        device = None
+        device = problem = None
         if self.phone_active:
             try:
-                device = self.phone.device_info()
-            except OperatorError as e:
-                task.finish(TaskStatus.FAILED, f"Can't reach the phone: {e}")
+                device = self._phone_device()
+            except PhoneUnavailable as e:
+                problem = str(e)
+        if problem is not None:
+            # The words above can miss a task that needs no phone: if there is anything else it could be done
+            # with, let the model say whether it needs the phone (then _activate_phone fails with the reason).
+            if not self._may_do_without_phone(objective, source):
+                task.finish(TaskStatus.FAILED, problem)
                 return task
-            if not device.accessibility_connected:
-                task.finish(TaskStatus.FAILED, "The Rigsby accessibility service is not enabled on the phone.")
-                return task
+            self.phone_active = False
         ctx = TaskContext(task, device)
         self.last_context = ctx
+        if problem is not None:
+            ctx.note(f"The phone can't be used now ({problem}). If the objective needs the phone, fail and say so.")
         if spoken:
             ctx.note(
                 "The objective was spoken and transcribed automatically, so words (especially app, product "
@@ -557,14 +562,26 @@ class Orchestrator:
             return atlas.plan(origin, dest)
         return atlas.navigate(action["mode"], action.get("route_id"), dest, origin)
 
-    def _activate_phone(self, ctx: TaskContext) -> None:
+    def _phone_device(self):
+        """The phone, ready to be used; PhoneUnavailable says why not."""
         if self.phone is None:
             raise PhoneUnavailable("This task needs the phone, but no phone is signed in to the Rigsby server "
-                                   "(in Rigsby Operator: Sign in with email).")
-        device = self.phone.device_info()
+                                   "yet (in Rigsby Operator: Sign in with email).")
+        try:
+            device = self.phone.device_info()
+        except OperatorError as e:
+            raise PhoneUnavailable(f"Can't reach the phone: {e}") from e
         if not device.accessibility_connected:
             raise PhoneUnavailable("The Rigsby accessibility service is not enabled on the phone.")
-        ctx.device = device
+        return device
+
+    def _may_do_without_phone(self, objective: str, source: str) -> bool:
+        if source == SHOW_MESSAGE or _MENTIONS_PHONE.search(objective) or _ONLY_LOCK.match(objective.strip()):
+            return False
+        return any(c is not None for c in (self.slack, self.github, self.atlas, self.jobs))
+
+    def _activate_phone(self, ctx: TaskContext) -> None:
+        ctx.device = self._phone_device()
         self.phone_active = True
         self.ui.info("Connecting to the phone for this step.")
 
