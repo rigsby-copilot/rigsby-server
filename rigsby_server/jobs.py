@@ -5,7 +5,7 @@ that has Claude Code (it asks them, right then); that laptop keeps it, runs it a
 which the server passes on to your other devices. A list of jobs is gathered live from the laptops
 online, so jobs on a laptop that is offline don't show until it is back.
 
-    laptop -> server   jobs.create {prompt, laptop?, folder?, run_at? | when?}  -> job   (laptop: a name or key id)
+    laptop -> server   jobs.create {prompt, laptop?, folder?, run_at? | when?, past?}  -> job   (laptop: a name or key id)
                        jobs.list                                        -> {jobs, laptops}
                        jobs.cancel {id}                                 -> job
                        event job.changed {job}                          (from the laptop running it)
@@ -24,7 +24,8 @@ is offline is marked laptop_online false. Each job says which device triggered i
 which laptop runs it (laptop, laptop_name).
 
 Jobs are usually created by Rigsby's agent (runs.RunJobs) from a spoken or typed command: it takes the
-project's folder from the user's memory. `when` ("18:30", "in 2h") is read by the laptop, in its time zone.
+project's folder from the user's memory. `when` ("18:30", "in 2h", "every day 19:00")
+and `past` ("7d": give the job what ended since) are read by the laptop, `when` in its time zone.
 
 The public activity log says only that a job was handed to a laptop or ended, never its prompt.
 """
@@ -81,7 +82,9 @@ class JobRelay:
         """Each connected laptop and whether it takes jobs (and why not)."""
         out = []
         for key_id, answer in self._ask_all("jobs.access", {}, ACCESS_TIMEOUT).items():
+            past = False   # can it give a job the past ones? (an older Rigsby would silently not)
             if isinstance(answer, dict):
+                past = bool(answer.get("past"))
                 available, reason, active = bool(answer.get("available")), str(answer.get("reason") or ""), int(answer.get("active") or 0)
             elif isinstance(answer, RemoteError) and answer.kind == "unknown_method":
                 # Connected only by a short command (Rigsby isn't running there), or an older Rigsby.
@@ -89,7 +92,7 @@ class JobRelay:
             else:
                 available, reason, active = False, f"Rigsby isn't running there ({_why(answer)})", 0
             out.append({"key_id": key_id, "name": laptop_name(key_id), "available": available, "reason": reason,
-                        "active": active})
+                        "active": active, "past": past})
         return sorted(out, key=lambda lap: lap["name"].lower())
 
     @staticmethod
@@ -97,7 +100,7 @@ class JobRelay:
         wanted = wanted.strip().lower()
         return laptop["name"].lower() == wanted or (len(wanted) >= 4 and laptop["key_id"].lower().startswith(wanted))
 
-    def _choose(self, wanted: str, requester: str) -> dict[str, Any]:
+    def _choose(self, wanted: str, requester: str, past: bool = False) -> dict[str, Any]:
         state = self.laptops_state()
         if wanted:
             named = [lap for lap in state if self._matches(lap, wanted)]
@@ -106,11 +109,17 @@ class JobRelay:
                 raise RemoteError("not_found", f"No laptop called {wanted!r} is online (online: {online})")
             if not named[0]["available"]:
                 raise RemoteError("no_claude_code", f"{named[0]['name']} can't take jobs: {named[0]['reason']}")
+            if past and not named[0]["past"]:
+                raise RemoteError("outdated", f"{named[0]['name']} can't give a job your past jobs: update Rigsby there (rigsby update)")
             return named[0]
         able = [lap for lap in state if lap["available"]]
         if not able:
             why = "; ".join(f"{lap['name']}: {lap['reason']}" for lap in state) or "no laptop is online"
             raise RemoteError("no_claude_code", f"No laptop with Claude Code is online to take the job ({why})")
+        if past:
+            able = [lap for lap in able if lap["past"]]
+            if not able:
+                raise RemoteError("outdated", "No laptop online can give a job your past jobs: update Rigsby there (rigsby update)")
         return min(able, key=lambda lap: (lap["active"], lap["key_id"] != requester))
 
     # --- requests ---------------------------------------------------------------------------------
@@ -122,11 +131,12 @@ class JobRelay:
             raise RemoteError("invalid", "The job has no prompt")
         if len(prompt) > MAX_PROMPT:
             raise RemoteError("too_large", f"The prompt is {len(prompt):,} characters; a job takes up to {MAX_PROMPT:,}.")
-        laptop = self._choose(str(params.get("laptop") or ""), requester)
+        past = str(params.get("past") or "")
+        laptop = self._choose(str(params.get("laptop") or ""), requester, past=bool(past))
         try:
             job = self.laptops.request(laptop["key_id"], "job.add", {
                 "prompt": prompt, "folder": str(params.get("folder") or ""), "run_at": float(params.get("run_at") or 0),
-                "when": str(params.get("when") or ""), "created_by": created_by}, timeout=ACCESS_TIMEOUT)
+                "when": str(params.get("when") or ""), "past": past, "created_by": created_by}, timeout=ACCESS_TIMEOUT)
         except (ChannelClosed, TimeoutError) as e:
             raise RemoteError("unreachable", f"{laptop['name']} didn't take the job: {_why(e)}") from e
         if self.activity is not None:

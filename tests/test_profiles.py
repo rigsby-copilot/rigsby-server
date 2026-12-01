@@ -95,7 +95,7 @@ def test_jobs_stay_in_the_profile(home, tmp_path):
         asha.request("jobs.create", {"prompt": "x"}, timeout=30)
     assert asha.request("jobs.list", {}, timeout=30) == {"jobs": [], "laptops": [
         {"key_id": crypto.key_id(ASHA_LAPTOP), "name": "asha mac", "available": False,
-         "reason": "Rigsby isn't taking jobs there (update it, then rigsby start)", "active": 0}]}
+         "reason": "Rigsby isn't taking jobs there (update it, then rigsby start)", "active": 0, "past": False}]}
     asha.close(); ben.close(); server.stop()
 
 
