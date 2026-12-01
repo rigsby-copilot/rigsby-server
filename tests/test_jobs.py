@@ -231,6 +231,93 @@ def test_listing_and_cancelling_through_the_agent(two, tmp_path):
     assert not refused.ok and "no job was started" in refused.message
 
 
+def test_the_agent_hands_over_a_repeating_job_that_looks_back(two, tmp_path):
+    from rigsby_core.models.task import TaskStatus
+    from rigsby_server.agent.orchestrator import Orchestrator
+    from rigsby_server.runs import RunJobs
+    from tests.fakes import AutoUI, ScriptedReasoner
+    from tests.test_orchestrator import decision
+
+    server, mine, my_jobs, office, office_jobs = two
+    reasoner = ScriptedReasoner([
+        decision({"type": "claude_code_job", "prompt": "Summarise the jobs.", "folder": str(tmp_path),
+                  "when": "every day 7pm", "past": "24h"}),
+        decision({"type": "claude_code_history", "past": "7d"}),
+        decision({"type": "done", "summary": "Scheduled"}),
+    ])
+    # No phone: "every day" alone starts the run without one.
+    task = Orchestrator(None, reasoner, AutoUI(), memory=Notes(""), jobs=RunJobs(server.jobs, "phone")).run(
+        "every day at 7 pm tell me what happened")
+    assert task.status == TaskStatus.COMPLETED
+    [job] = office_jobs.list()
+    assert job.repeat == "every day 19:00" and job.past_hours == 24 and job.status == QUEUED
+    assert "repeats every day 19:00, until it is cancelled" in reasoner.prompts[1][-1]["text"]
+    assert "0 past jobs" in reasoner.prompts[2][-1]["text"]   # a queued job isn't past
+    assert RunJobs(server.jobs, None).cancel(job.id).message.endswith("it won't repeat any more")
+
+
+def test_the_agent_goes_through_past_jobs(two, tmp_path):
+    import time
+
+    from rigsby_server.runs import RunJobs
+
+    server, mine, my_jobs, office, office_jobs = two
+    ids = {}
+    for prompt, status, age, result in (("fix the login bug", "done", 2, "x" * 900 + " changed auth.py"),
+                                        ("update docs", "failed", 72, "")):
+        job = office_jobs.h_add({"prompt": prompt, "folder": str(tmp_path)})
+        ids[prompt] = job["id"]
+        with office_jobs._lock:
+            kept = office_jobs._jobs[job["id"]]
+            kept.status, kept.finished_at, kept.result = status, time.time() - age * 3600, result
+    jobs = RunJobs(server.jobs, None)
+    everything = jobs.history().message
+    assert "2 past jobs" in everything and "done 2h ago" in everything and "failed 3d ago" in everything
+    assert "changed auth.py" in everything and "x" * 600 not in everything
+    assert "update docs" not in jobs.history(past="24h").message
+    assert "1 past jobs" in jobs.history(query="LOGIN auth.py").message
+    full = jobs.history(job_id=ids["fix the login bug"][:6])
+    assert full.ok and "x" * 900 in full.message and "Asked: fix the login bug" in full.message
+    assert not jobs.history(job_id="zzz").ok and not jobs.history(past="sometime").ok
+
+
+def test_someone_elses_request_cannot_read_past_jobs(two, tmp_path):
+    from rigsby_server.runs import RunJobs
+
+    *_, office_jobs = two
+    jobs = RunJobs(two[0].jobs, None, "room_request")
+    assert not jobs.history().ok and not jobs.create("x", str(tmp_path), past="24h").ok
+    assert office_jobs.list() == []
+
+
+def test_a_laptop_that_would_drop_the_past_jobs_is_not_given_the_job(two, tmp_path, monkeypatch):
+    server, mine, my_jobs, office, office_jobs = two
+    monkeypatch.setattr(type(server.jobs), "laptops_state", lambda self: [
+        {"key_id": "k", "name": "office mac", "available": True, "reason": "", "active": 0, "past": False}])
+    for params in ({"laptop": "office mac"}, {}):
+        with pytest.raises(RemoteError) as e:
+            mine.request("jobs.create", {"prompt": "x", "past": "24h", **params}, timeout=30)
+        assert e.value.kind == "outdated"
+
+
+def test_the_cli_repeats_and_looks_back(two, tmp_path, monkeypatch, capsys):
+    from rigsby_client import cli
+
+    server, mine, my_jobs, office, office_jobs = two
+    monkeypatch.setattr(cli, "_link", lambda: laptop(server))
+    base = ["job", "report", "--dir", str(tmp_path)]
+    assert cli.main(base + ["--every", "day 19:00", "--past", "7d"]) == 0
+    [job] = office_jobs.list()
+    assert job.repeat == "every day 19:00" and job.past_hours == 168
+    capsys.readouterr()
+    assert cli.main(["jobs"]) == 0 and "[every day 19:00] report" in capsys.readouterr().out
+    assert cli.main(["jobs", "show", job.id]) == 0 and "Repeats: every day 19:00" in capsys.readouterr().out
+    assert cli.main(["jobs", "cancel", job.id]) == 0 and "won't repeat" in capsys.readouterr().out
+    assert cli.main(base + ["--at", "every weekday 9am"]) == 0
+    assert office_jobs.list()[0].repeat == "every weekday 09:00"
+    assert cli.main(base + ["--every", "month"]) == 1
+
+
 # --- voice commands from the phone ------------------------------------------------------------------------
 
 def test_a_voice_command_on_the_phone_starts_a_run_and_the_phone_hears_the_end(home):  # noqa: F811

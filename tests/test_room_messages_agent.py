@@ -79,7 +79,7 @@ class FakeJobs:
     def __init__(self):
         self.created = []
 
-    def create(self, prompt, folder, laptop, when):
+    def create(self, prompt, folder, laptop, when, past):
         from rigsby_core.models.task import StepResult
         self.created.append(prompt)
         return StepResult(True, "queued")

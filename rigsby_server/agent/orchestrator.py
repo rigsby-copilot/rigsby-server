@@ -62,6 +62,7 @@ _MENTIONS_GITHUB = re.compile(
 # Coding work for Claude Code on a laptop ("claude" is often heard as "cloud" or "clawed").
 _MENTIONS_CODE = re.compile(
     r"\b(claude|cloud code|clawed|clod|jobs?|codebase|coding|projects?|bugs?|refactor\w*|tests?|"
+    r"every (?:day|week\w*|morning|evening|night|hour|\d+)|daily|weekly|hourly|"
     r"pull requests?|prs?|branch\w*|commit\w*|implement\w*|fix(?:es|ing)? (?:the|a|my) (?:bug|build|test)s?)\b",
     re.IGNORECASE,
 )
@@ -519,7 +520,10 @@ class Orchestrator:
                 return self._not_approved("this job")
         self._check_cancel()
         if action.type == "claude_code_job":
-            return self.jobs.create(action["prompt"], action["folder"], action.get("laptop", ""), action.get("when", ""))
+            return self.jobs.create(action["prompt"], action["folder"], action.get("laptop", ""), action.get("when", ""),
+                                    action.get("past", ""))
+        if action.type == "claude_code_history":
+            return self.jobs.history(action.get("query", ""), action.get("job_id", ""), str(action.get("past", "")))
         if action.type == "claude_code_cancel":
             return self.jobs.cancel(action["job_id"])
         return self.jobs.list()

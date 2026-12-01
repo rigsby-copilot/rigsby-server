@@ -24,7 +24,7 @@ from rigsby_server.agent.orchestrator import Orchestrator
 from rigsby_server.connectors.slack import SlackConnector
 from rigsby_core.channel import ChannelClosed, RemoteError
 from rigsby_core.phone import Phone
-from rigsby_core.models.job import summary
+from rigsby_core.models.job import FINISHED, parse_past, summary
 from rigsby_core.models.task import StepResult, Task, TaskStatus
 from rigsby_server import devices
 from rigsby_server.activity import Activity, LoggedPhone
@@ -52,6 +52,9 @@ class Run:
                 "task": self.task.to_json() if self.task is not None else None}
 
 
+MAX_HISTORY = 20        # past jobs listed at once
+HISTORY_RESULT = 500    # of each one's result (its end); one job is shown in full
+NOT_FOR_OTHERS = "the user's past jobs are not available to a request from someone else in a room"
 PHONE_ORIGIN = "phone"  # a run started by voice on the phone (no laptop connection behind it)
 
 
@@ -65,14 +68,18 @@ class RunJobs:
         self.origin = origin or ""
         self.created_by = PHONE_ORIGIN if origin == PHONE_ORIGIN else (laptop_name(origin) if origin else "Rigsby")
 
-    def create(self, prompt: str, folder: str, laptop: str = "", when: str = "") -> StepResult:
+    def create(self, prompt: str, folder: str, laptop: str = "", when: str = "", past: str = "") -> StepResult:
+        if past and self.hide_direct:
+            return StepResult(False, NOT_FOR_OTHERS)
         try:
-            job = self.relay.create({"prompt": prompt, "folder": folder, "laptop": laptop, "when": when},
+            job = self.relay.create({"prompt": prompt, "folder": folder, "laptop": laptop, "when": when, "past": past},
                                     created_by=self.created_by, requester=self.origin)
         except RemoteError as e:
             return StepResult(False, f"no job was started: {e.message}")
         # The laptop read `when` in the user's time zone; the server's clock may be in another one.
         at = f" It is scheduled for {when}." if job.get("run_at") and when else ""
+        if job.get("repeat"):
+            at = f" It repeats {job['repeat']}, until it is cancelled."
         return StepResult(True, f"job {job['id']} handed to {job['laptop_name']}, in {job['folder']}.{at} "
                                 "It runs there by itself; the user is told when it ends.")
 
@@ -89,9 +96,42 @@ class RunJobs:
             detail = job.get("progress") if job.get("status") == "running" else (job.get("error") or job.get("result") or "")
             detail = " ".join(str(detail).split())
             lines.append(f"job {job['id']} on {job['laptop_name']}: {job['status']}, “{summary(job, 70)}”"
+                         + (f", repeats {job['repeat']}" if job.get("repeat") and job.get("status") not in FINISHED else "")
                          + (f" — {detail[:400]}" if detail else ""))
         if not jobs:
             lines.append("no jobs on the laptops online")
+        return StepResult(True, "\n".join(lines))
+
+    def history(self, query: str = "", job_id: str = "", past: str = "") -> StepResult:
+        """Past jobs: those that match, shortly, or one in full. Ages, not clock times: the server's clock may be
+        in another time zone than the user."""
+        if self.hide_direct:
+            return StepResult(False, NOT_FOR_OTHERS)
+        try:
+            hours = parse_past(past)
+            jobs = self.relay.list().get("jobs") or []
+        except ValueError as e:
+            return StepResult(False, str(e))
+        except RemoteError as e:
+            return StepResult(False, e.message)
+        if job_id:
+            found = [j for j in jobs if str(j["id"]) == job_id] or [j for j in jobs if str(j["id"]).startswith(job_id)]
+            if len(found) != 1:
+                return StepResult(False, f"{'no' if not found else 'more than one'} job {job_id!r} on the laptops online")
+            return StepResult(True, _job_in_full(found[0]))
+        now = time.time()
+        jobs = [j for j in jobs if j.get("status") in FINISHED
+                and (not hours or float(j.get("finished_at") or 0) >= now - hours * 3600)]
+        words = query.lower().split()
+        if words:
+            jobs = [j for j in jobs if all(w in _searchable(j) for w in words)]
+        lines = [f"{len(jobs)} past jobs" + (f" matching {query!r}" if words else "")
+                 + (f", newest {MAX_HISTORY} shown" if len(jobs) > MAX_HISTORY else "")]
+        for j in jobs[:MAX_HISTORY]:
+            outcome = " ".join(str(j.get("error") or j.get("result") or "").split())
+            lines.append(f"job {j['id']} on {j.get('laptop_name')}, in {j.get('folder')}: {j['status']} {_ago(j, now)}, "
+                         f"“{summary(j, 120)}”" + (f" — …{outcome[-HISTORY_RESULT:]}" if len(outcome) > HISTORY_RESULT
+                                                  else f" — {outcome}" if outcome else ""))
         return StepResult(True, "\n".join(lines))
 
     def cancel(self, job_id: str) -> StepResult:
@@ -99,7 +139,29 @@ class RunJobs:
             job = self.relay.cancel({"id": job_id})
         except RemoteError as e:
             return StepResult(False, e.message)
-        return StepResult(True, f"job {job['id']} on {job['laptop_name']}: {job['status']}")
+        ended = "; it won't repeat any more" if job.get("repeat") and job.get("status") == "cancelled" else ""
+        return StepResult(True, f"job {job['id']} on {job['laptop_name']}: {job['status']}{ended}")
+
+
+def _searchable(job: dict[str, Any]) -> str:
+    return " ".join(str(job.get(k) or "") for k in ("id", "title", "prompt", "result", "error", "folder", "laptop_name",
+                                                    "status")).lower()
+
+
+def _ago(job: dict[str, Any], now: float) -> str:
+    minutes = max(0, int((now - float(job.get("finished_at") or now)) // 60))
+    return f"{minutes}m ago" if minutes < 90 else f"{minutes // 60}h ago" if minutes < 48 * 60 else f"{minutes // 1440}d ago"
+
+
+def _job_in_full(job: dict[str, Any]) -> str:
+    lines = [f"job {job['id']} on {job.get('laptop_name')}, in {job.get('folder')}: {job.get('status')}"
+             + (f" {_ago(job, time.time())}" if job.get("status") in FINISHED else "")
+             + (f", repeats {job['repeat']}" if job.get("repeat") else "")
+             + f", from {job.get('created_by') or '?'}", f"Asked: {str(job.get('prompt') or '')[:4000]}"]
+    for label in ("progress", "error", "result"):
+        if job.get(label):
+            lines.append(f"{label.capitalize()}: {job[label]}")
+    return "\n".join(lines)
 
 
 KEYS_TIMEOUT_S = 10.0
